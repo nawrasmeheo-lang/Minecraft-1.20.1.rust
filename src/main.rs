@@ -9,7 +9,7 @@ use windows::{
             Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE},
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Direct3D::Fxc::D3DCompile,
+            Direct3D::Fxc::{D3DCompile, ID3DBlob},
         },
     },
 };
@@ -92,8 +92,10 @@ impl Renderer {
         let mut depth_tex=None; device.CreateTexture2D(&depth_desc,None,Some(&mut depth_tex))?;
         let depth_tex=depth_tex.unwrap(); let mut depth=None; device.CreateDepthStencilView(&depth_tex,None,Some(&mut depth))?;
         let vs_blob=compile(VS,b"main\0",b"vs_4_0\0")?; let ps_blob=compile(PS,b"main\0",b"ps_4_0\0")?;
-        let mut vs=None; device.CreateVertexShader(vs_blob.GetBufferPointer(),vs_blob.GetBufferSize(),None,Some(&mut vs))?;
-        let mut ps=None; device.CreatePixelShader(ps_blob.GetBufferPointer(),ps_blob.GetBufferSize(),None,Some(&mut ps))?;
+        let mut vs=None; let vs_bytes=std::slice::from_raw_parts(vs_blob.GetBufferPointer() as *const u8,vs_blob.GetBufferSize());
+        device.CreateVertexShader(vs_bytes,None,Some(&mut vs))?;
+        let mut ps=None; let ps_bytes=std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8,ps_blob.GetBufferSize());
+        device.CreatePixelShader(ps_bytes,None,Some(&mut ps))?;
         let cb_desc=D3D11_BUFFER_DESC{ByteWidth:64,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_CONSTANT_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
         let mut constants=None; device.CreateBuffer(&cb_desc,None,Some(&mut constants))?;
         let mut rtv=rtv.unwrap(); let mut depth=depth.unwrap();
@@ -109,7 +111,7 @@ impl Renderer {
         self.rtv=None;
         self.depth=None;
         self._depth_tex=None;
-        self.swap.ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,0)?;
+        self.swap.ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,DXGI_SWAP_CHAIN_FLAG(0))?;
         let back:ID3D11Texture2D=self.swap.GetBuffer(0)?;
         let mut r=None;self.device.CreateRenderTargetView(&back,None,Some(&mut r))?;self.rtv=r;
         let dd=D3D11_TEXTURE2D_DESC{Width:w,Height:h,MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_D24_UNORM_S8_UINT,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_DEPTH_STENCIL.0 as u32,CPUAccessFlags:0,MiscFlags:0};
@@ -124,20 +126,20 @@ impl Renderer {
         let clear=[0.48,0.68,0.88,1.0];
         self.context.OMSetRenderTargets(Some(&[self.rtv.clone()]),self.depth.as_ref());
         self.context.ClearRenderTargetView(self.rtv.as_ref().unwrap(),&clear);
-        self.context.ClearDepthStencilView(self.depth.as_ref().unwrap(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1.0,0);
+        self.context.ClearDepthStencilView(self.depth.as_ref().unwrap(),(D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL).0,1.0,0);
         let mvp=camera.view_projection(self.width as f32,self.height as f32);
         let data=CameraBuffer{mvp:mvp.to_cols_array_2d()};
         self.context.UpdateSubresource(&self.constants,0,None,&data as *const _ as *const c_void,0,0);
         self.context.VSSetShader(Some(&self.vs),None);self.context.PSSetShader(Some(&self.ps),None);
         self.context.VSSetConstantBuffers(0,Some(&[Some(self.constants.clone())]));
-        self.context.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         self.context.Draw(36,0);
-        let _=self.swap.Present(1,0);
+        let _=self.swap.Present(1,DXGI_PRESENT(0));
     }
 }
 unsafe fn compile(src:&[u8],entry:&[u8],target:&[u8])->Result<ID3DBlob>{
     let mut code=None;let mut errors=None;
-    D3DCompile(src.as_ptr() as _,src.len(),PCSTR::null(),None,None,PCSTR(entry.as_ptr()),PCSTR(target.as_ptr()),0,0,Some(&mut code),Some(&mut errors))?;
+    D3DCompile(src.as_ptr() as _,src.len(),PCSTR::null(),None,None,PCSTR(entry.as_ptr()),PCSTR(target.as_ptr()),0,0,&mut code,&mut errors)?;
     Ok(code.unwrap())
 }
 
