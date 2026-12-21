@@ -6,10 +6,10 @@ use windows::{
     Win32::{
         Foundation::{BOOL, HMODULE, HWND},
         Graphics::{
-            Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE},
+            Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob},
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Direct3D::Fxc::{D3DCompile, ID3DBlob},
+            Direct3D::Fxc::D3DCompile,
         },
     },
 };
@@ -139,7 +139,7 @@ impl Renderer {
 }
 unsafe fn compile(src:&[u8],entry:&[u8],target:&[u8])->Result<ID3DBlob>{
     let mut code=None;let mut errors=None;
-    D3DCompile(src.as_ptr() as _,src.len(),PCSTR::null(),None,None,PCSTR(entry.as_ptr()),PCSTR(target.as_ptr()),0,0,&mut code,&mut errors)?;
+    D3DCompile(src.as_ptr() as _,src.len(),PCSTR::null(),None,None,PCSTR(entry.as_ptr()),PCSTR(target.as_ptr()),0,0,&mut code,Some(&mut errors as *mut _))?;
     Ok(code.unwrap())
 }
 
