@@ -167,7 +167,7 @@ impl Renderer {
             let lines:Vec<Vertex>=edges.iter().map(|i|Vertex{position:q[*i].to_array(),color:[0.0,0.0,0.0],uv:[0.0,0.0]}).collect();
             self.draw_lines(&lines,camera.view_projection(self.width as f32,self.height as f32));
         }
-        let cross=[Vertex{position:[-0.018,0.0,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.018,0.0,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.0,-0.032,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.0,0.032,0.0],color:[0.0,0.0,0.0]}];
+        let cross=[Vertex{position:[-0.018,0.0,0.0],color:[0.0,0.0,0.0],uv:[0.0,0.0]},Vertex{position:[0.018,0.0,0.0],color:[0.0,0.0,0.0],uv:[0.0,0.0]},Vertex{position:[0.0,-0.032,0.0],color:[0.0,0.0,0.0],uv:[0.0,0.0]},Vertex{position:[0.0,0.032,0.0],color:[0.0,0.0,0.0],uv:[0.0,0.0]}];
         self.draw_lines(&cross,Mat4::IDENTITY);
         let _=self.swap.Present(1,DXGI_PRESENT(0));
     }
