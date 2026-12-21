@@ -1,0 +1,8 @@
+# Local resource directories for Rust Voxel Engine.
+# Add one directory per line. Absolute paths are supported.
+# Relative paths are resolved from the folder containing voxel_engine.exe.
+# Entries listed here have priority over automatically discovered Prism folders.
+#
+# Example:
+# C:\\Users\\YourName\\AppData\\Roaming\\PrismLauncher\\instances\\MyInstance\\.minecraft\\resourcepacks
+# D:\\MinecraftResourcePacks
