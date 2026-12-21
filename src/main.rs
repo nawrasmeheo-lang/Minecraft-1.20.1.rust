@@ -164,7 +164,7 @@ impl Renderer {
             let x=p[0] as f32;let y=p[1] as f32;let z=p[2] as f32;let e=0.003;
             let q=[Vec3::new(x-e,y-e,z-e),Vec3::new(x+1.0+e,y-e,z-e),Vec3::new(x+1.0+e,y+1.0+e,z-e),Vec3::new(x-e,y+1.0+e,z-e),Vec3::new(x-e,y-e,z+1.0+e),Vec3::new(x+1.0+e,y-e,z+1.0+e),Vec3::new(x+1.0+e,y+1.0+e,z+1.0+e),Vec3::new(x-e,y+1.0+e,z+1.0+e)];
             let edges=[0usize,1,1,2,2,3,3,0,4,5,5,6,6,7,7,4,0,4,1,5,2,6,3,7];
-            let lines:Vec<Vertex>=edges.iter().map(|i|Vertex{position:q[*i].to_array(),color:[0.0,0.0,0.0]}).collect();
+            let lines:Vec<Vertex>=edges.iter().map(|i|Vertex{position:q[*i].to_array(),color:[0.0,0.0,0.0],uv:[0.0,0.0]}).collect();
             self.draw_lines(&lines,camera.view_projection(self.width as f32,self.height as f32));
         }
         let cross=[Vertex{position:[-0.018,0.0,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.018,0.0,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.0,-0.032,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.0,0.032,0.0],color:[0.0,0.0,0.0]}];
