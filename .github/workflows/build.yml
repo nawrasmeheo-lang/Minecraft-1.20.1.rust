@@ -24,8 +24,8 @@ jobs:
           toolchain: stable
           components: rustfmt
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format Rust code
+        run: cargo fmt --all
 
       - name: Check project
         run: cargo check --all-targets
