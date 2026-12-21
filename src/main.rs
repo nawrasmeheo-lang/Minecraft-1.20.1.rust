@@ -13,6 +13,8 @@ use windows::{
         },
     },
 };
+mod world;
+use world::{Vertex, World};
 use winit::{
     event::{DeviceEvent, ElementState, Event, KeyEvent, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
@@ -20,25 +22,16 @@ use winit::{
     window::{CursorGrabMode, WindowBuilder},
 };
 
-const VS: &[u8] = b"
+const VS: &[u8] = br#"
 cbuffer Camera : register(b0) { float4x4 mvp; };
+struct In { float3 pos : POSITION; float3 color : COLOR; };
 struct Out { float4 pos : SV_POSITION; float3 color : COLOR; };
-Out main(uint id : SV_VertexID) {
-    float3 p[36] = {
-      float3(-1,-1,-1),float3(-1,1,-1),float3(1,1,-1), float3(-1,-1,-1),float3(1,1,-1),float3(1,-1,-1),
-      float3(-1,-1,1),float3(1,1,1),float3(-1,1,1), float3(-1,-1,1),float3(1,-1,1),float3(1,1,1),
-      float3(-1,1,-1),float3(-1,1,1),float3(1,1,1), float3(-1,1,-1),float3(1,1,1),float3(1,1,-1),
-      float3(-1,-1,-1),float3(1,-1,1),float3(-1,-1,1), float3(-1,-1,-1),float3(1,-1,-1),float3(1,-1,1),
-      float3(-1,-1,-1),float3(-1,-1,1),float3(-1,1,1), float3(-1,-1,-1),float3(-1,1,1),float3(-1,1,-1),
-      float3(1,-1,-1),float3(1,1,1),float3(1,-1,1), float3(1,-1,-1),float3(1,1,-1),float3(1,1,1)
-    };
-    float3 c[6] = {float3(.9,.25,.2),float3(.2,.8,.3),float3(.9,.8,.2),float3(.25,.35,.95),float3(.8,.35,.85),float3(.2,.8,.85)};
-    Out o; o.pos = mul(mvp, float4(p[id],1)); o.color = c[id/6]; return o;
-}";
-const PS: &[u8] = b"
+Out main(In v) { Out o; o.pos=mul(mvp,float4(v.pos,1)); o.color=v.color; return o; }
+"#;
+const PS: &[u8] = br#"
 struct In { float4 pos : SV_POSITION; float3 color : COLOR; };
 float4 main(In i) : SV_TARGET { return float4(i.color,1); }
-";
+"#;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -64,7 +57,7 @@ impl Camera {
     }
     fn view_projection(&self,w:f32,h:f32)->Mat4 {
         let view=Mat4::look_at_rh(self.position,self.position+self.forward(),Vec3::Y);
-        Mat4::perspective_rh(70f32.to_radians(),w/h,0.1,100.0)*view
+        Mat4::perspective_rh(70f32.to_radians(),w/h,0.1,220.0)*view
     }
 }
 
@@ -72,7 +65,7 @@ struct Renderer {
     device: ID3D11Device, context: ID3D11DeviceContext, swap: IDXGISwapChain,
     rtv: Option<ID3D11RenderTargetView>, depth: Option<ID3D11DepthStencilView>,
     _depth_tex: Option<ID3D11Texture2D>, vs: ID3D11VertexShader, ps: ID3D11PixelShader,
-    constants: ID3D11Buffer, width:u32, height:u32,
+    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffer: Option<ID3D11Buffer>, world_vertices:u32, width:u32, height:u32,
 }
 impl Renderer {
     unsafe fn new(hwnd:HWND,w:u32,h:u32)->Result<Self> {
@@ -94,6 +87,11 @@ impl Renderer {
         let vs_blob=compile(VS,b"main\0",b"vs_4_0\0")?; let ps_blob=compile(PS,b"main\0",b"ps_4_0\0")?;
         let mut vs=None; let vs_bytes=std::slice::from_raw_parts(vs_blob.GetBufferPointer() as *const u8,vs_blob.GetBufferSize());
         device.CreateVertexShader(vs_bytes,None,Some(&mut vs))?;
+        let elements=[
+            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"POSITION\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:0,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
+            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"COLOR\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:12,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
+        ];
+        let mut input_layout=None;device.CreateInputLayout(&elements,vs_bytes,Some(&mut input_layout))?;
         let mut ps=None; let ps_bytes=std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8,ps_blob.GetBufferSize());
         device.CreatePixelShader(ps_bytes,None,Some(&mut ps))?;
         let cb_desc=D3D11_BUFFER_DESC{ByteWidth:64,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_CONSTANT_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
@@ -102,7 +100,7 @@ impl Renderer {
         context.OMSetRenderTargets(Some(&[Some(rtv.clone())]),Some(&depth));
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         context.RSSetViewports(Some(&[vp]));
-        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),width:w,height:h})
+        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffer:None,world_vertices:0,width:w,height:h})
     }
     unsafe fn resize(&mut self,w:u32,h:u32)->Result<()> {
         if w==0||h==0{return Ok(())}
@@ -122,18 +120,32 @@ impl Renderer {
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         self.context.RSSetViewports(Some(&[vp]));Ok(())
     }
+    unsafe fn upload_world(&mut self,vertices:&[Vertex])->Result<()> {
+        self.world_vertices=vertices.len() as u32;
+        if vertices.is_empty(){self.world_buffer=None;return Ok(());}
+        let bytes=std::mem::size_of_val(vertices);
+        let desc=D3D11_BUFFER_DESC{ByteWidth:bytes as u32,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_VERTEX_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
+        let data=D3D11_SUBRESOURCE_DATA{pSysMem:vertices.as_ptr() as *const c_void,SysMemPitch:0,SysMemSlicePitch:0};
+        let mut buffer=None;self.device.CreateBuffer(&desc,Some(&data),Some(&mut buffer))?;
+        self.world_buffer=buffer;Ok(())
+    }
     unsafe fn draw(&self,camera:&Camera) {
         let clear=[0.48,0.68,0.88,1.0];
         self.context.OMSetRenderTargets(Some(&[self.rtv.clone()]),self.depth.as_ref());
         self.context.ClearRenderTargetView(self.rtv.as_ref().unwrap(),&clear);
-        self.context.ClearDepthStencilView(self.depth.as_ref().unwrap(),(D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL).0,1.0,0);
+        self.context.ClearDepthStencilView(self.depth.as_ref().unwrap(),D3D11_CLEAR_DEPTH.0,1.0,0);
         let mvp=camera.view_projection(self.width as f32,self.height as f32);
         let data=CameraBuffer{mvp:mvp.to_cols_array_2d()};
         self.context.UpdateSubresource(&self.constants,0,None,&data as *const _ as *const c_void,0,0);
         self.context.VSSetShader(Some(&self.vs),None);self.context.PSSetShader(Some(&self.ps),None);
         self.context.VSSetConstantBuffers(0,Some(&[Some(self.constants.clone())]));
+        self.context.IASetInputLayout(Some(&self.input_layout));
         self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        self.context.Draw(36,0);
+        if let Some(buffer)=&self.world_buffer {
+            let buffers=[Some(buffer.clone())];let stride=[std::mem::size_of::<Vertex>() as u32];let offset=[0u32];
+            self.context.IASetVertexBuffers(0,1,Some(buffers.as_ptr()),Some(stride.as_ptr()),Some(offset.as_ptr()));
+            self.context.Draw(self.world_vertices,0);
+        }
         let _=self.swap.Present(1,DXGI_PRESENT(0));
     }
 }
@@ -145,7 +157,7 @@ unsafe fn compile(src:&[u8],entry:&[u8],target:&[u8])->Result<ID3DBlob>{
 
 fn main()->Result<()> {
     let event_loop=EventLoop::new().expect("event loop");
-    let window=WindowBuilder::new().with_title("Rust Voxel Engine - Direct3D 11 | WASD + Mouse")
+    let window=WindowBuilder::new().with_title("Rust Voxel Engine - DX11 | WASD + Mouse | Chunks: 6")
         .with_inner_size(winit::dpi::LogicalSize::new(960.0,540.0)).build(&event_loop).expect("window");
     let hwnd=match window.window_handle().expect("window handle").as_raw(){
         RawWindowHandle::Win32(h)=>HWND(h.hwnd.get() as *mut c_void),
@@ -153,7 +165,7 @@ fn main()->Result<()> {
     };
     let size=window.inner_size();
     let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1))?};
-    let mut camera=Camera::new();let mut last=Instant::now();
+    let mut camera=Camera::new();camera.position=Vec3::new(0.0,68.0,-8.0);let mut world=World::new(6);let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.upload_world(&world.vertices);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
         match event {
@@ -176,7 +188,7 @@ fn main()->Result<()> {
                 },
                 WindowEvent::RedrawRequested=>{
                     let now=Instant::now();let dt=(now-last).as_secs_f32().min(0.05);last=now;
-                    camera.update(dt);unsafe{renderer.draw(&camera);}
+                    camera.update(dt);if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.upload_world(&world.vertices);}}unsafe{renderer.draw(&camera);}
                 },
                 _=>{}
             },
