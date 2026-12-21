@@ -13,7 +13,9 @@ use windows::{
         },
     },
 };
-mod world;\nmod texture;\nmod physics;
+mod world;
+mod texture;
+mod physics;
 use world::{Vertex, World};
 use winit::{
     event::{DeviceEvent, ElementState, Event, KeyEvent, WindowEvent},
