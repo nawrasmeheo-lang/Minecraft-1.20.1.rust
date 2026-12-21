@@ -64,8 +64,13 @@ impl World {
         }}
         let before=self.chunks.len();
         self.chunks.retain(|key,_|wanted.contains(key));
-        for &(x,z) in &wanted { self.chunks.entry((x,z)).or_insert_with(||Chunk::generate(x,z,&self.noise)); }
-        let changed=before!=self.chunks.len() || self.chunks.keys().any(|k|wanted.contains(k));
+        let mut changed=self.chunks.len()!=before;
+        for &(x,z) in &wanted {
+            if !self.chunks.contains_key(&(x,z)) {
+                self.chunks.insert((x,z),Chunk::generate(x,z,&self.noise));
+                changed=true;
+            }
+        }
         if changed { self.rebuild_mesh(); }
         changed
     }
