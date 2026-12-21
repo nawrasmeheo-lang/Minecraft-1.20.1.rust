@@ -70,7 +70,7 @@ impl Camera {
 
 struct Renderer {
     device: ID3D11Device, context: ID3D11DeviceContext, swap: IDXGISwapChain,
-    rtv: ID3D11RenderTargetView, depth: ID3D11DepthStencilView,
+    rtv: Option<ID3D11RenderTargetView>, depth: Option<ID3D11DepthStencilView>,
     _depth_tex: ID3D11Texture2D, vs: ID3D11VertexShader, ps: ID3D11PixelShader,
     constants: ID3D11Buffer, width:u32, height:u32,
 }
@@ -100,26 +100,34 @@ impl Renderer {
         context.OMSetRenderTargets(Some(&[Some(rtv.clone())]),Some(&depth));
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         context.RSSetViewports(Some(&[vp]));
-        Ok(Self{device,context,swap,rtv,depth,_depth_tex:depth_tex,vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),width:w,height:h})
+        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:depth_tex,vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),width:w,height:h})
     }
     unsafe fn resize(&mut self,w:u32,h:u32)->Result<()> {
         if w==0||h==0{return Ok(())}
         self.context.OMSetRenderTargets(None,None);
-        self.rtv=self.swap.GetBuffer(0).and_then(|b|{let mut v=None;self.device.CreateRenderTargetView(&b,None,Some(&mut v))?;Ok(v.unwrap())})?;
+        // Release all references to the old swap-chain buffers before ResizeBuffers.
+        self.rtv=None;
+        self.depth=None;
+        self._depth_tex=self.device.CreateTexture2D(
+            &D3D11_TEXTURE2D_DESC{Width:1,Height:1,MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_D24_UNORM_S8_UINT,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_DEPTH_STENCIL.0 as u32,CPUAccessFlags:0,MiscFlags:0},
+            None,Some(&mut None)
+        ).ok().and_then(|_|None).unwrap_or_else(|| self._depth_tex.clone());
+        self.swap.ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,0)?;
+        let back:ID3D11Texture2D=self.swap.GetBuffer(0)?;
+        let mut r=None;self.device.CreateRenderTargetView(&back,None,Some(&mut r))?;self.rtv=r;
         let dd=D3D11_TEXTURE2D_DESC{Width:w,Height:h,MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_D24_UNORM_S8_UINT,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_DEPTH_STENCIL.0 as u32,CPUAccessFlags:0,MiscFlags:0};
         let mut tex=None;self.device.CreateTexture2D(&dd,None,Some(&mut tex))?;let tex=tex.unwrap();
-        let mut d=None;self.device.CreateDepthStencilView(&tex,None,Some(&mut d))?;self.depth=d.unwrap();self._depth_tex=tex;
-        self.swap.ResizeBuffers(0,w,h,DXGI_FORMAT_UNKNOWN,0)?;
-        let back:ID3D11Texture2D=self.swap.GetBuffer(0)?;let mut r=None;self.device.CreateRenderTargetView(&back,None,Some(&mut r))?;self.rtv=r.unwrap();
+        let mut d=None;self.device.CreateDepthStencilView(&tex,None,Some(&mut d))?;self.depth=d;
+        self._depth_tex=tex;
         self.width=w;self.height=h;
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         self.context.RSSetViewports(Some(&[vp]));Ok(())
     }
     unsafe fn draw(&self,camera:&Camera) {
         let clear=[0.48,0.68,0.88,1.0];
-        self.context.OMSetRenderTargets(Some(&[Some(self.rtv.clone())]),Some(&self.depth));
-        self.context.ClearRenderTargetView(&self.rtv,&clear);
-        self.context.ClearDepthStencilView(&self.depth,D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1.0,0);
+        self.context.OMSetRenderTargets(Some(&[self.rtv.clone()]),self.depth.as_ref());
+        self.context.ClearRenderTargetView(self.rtv.as_ref().unwrap(),&clear);
+        self.context.ClearDepthStencilView(self.depth.as_ref().unwrap(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1.0,0);
         let mvp=camera.view_projection(self.width as f32,self.height as f32);
         let data=CameraBuffer{mvp:mvp.to_cols_array_2d()};
         self.context.UpdateSubresource(&self.constants,0,None,&data as *const _ as *const c_void,0,0);
