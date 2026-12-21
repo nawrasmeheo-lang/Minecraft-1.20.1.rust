@@ -74,11 +74,24 @@ impl World {
         if changed { self.rebuild_mesh(); }
         changed
     }
-    fn block(&self,x:i32,y:i32,z:i32)->u8 {
+    pub fn block_at(&self,x:i32,y:i32,z:i32)->u8 {
         if y<0||y>=128{return 0}
         let cx=x.div_euclid(16);let cz=z.div_euclid(16);
         self.chunks.get(&(cx,cz)).map_or(0,|c|c.get(x.rem_euclid(16),y,z.rem_euclid(16)))
     }
+    /// Mutates a loaded voxel and rebuilds the visible mesh immediately.
+    pub fn set_block(&mut self,x:i32,y:i32,z:i32,id:u8)->bool {
+        if y<0||y>=WORLD_H{return false;}
+        let cx=x.div_euclid(16);let cz=z.div_euclid(16);
+        let Some(chunk)=self.chunks.get_mut(&(cx,cz)) else{return false;};
+        let lx=x.rem_euclid(16);let lz=z.rem_euclid(16);
+        let slot=index(lx,y,lz);
+        if chunk.blocks[slot]==id{return false;}
+        chunk.blocks[slot]=id;
+        self.rebuild_mesh();
+        true
+    }
+    pub fn rebuild(&mut self){self.rebuild_mesh();}
     fn rebuild_mesh(&mut self) {
         // Drop the previous mesh allocation now; the renderer also replaces its old GPU buffer.\n        self.vertices=Vec::new();
         // Six faces; each is emitted only when its neighbour is non-solid.
@@ -92,10 +105,10 @@ impl World {
         ];
         let keys:Vec<(i32,i32)>=self.chunks.keys().copied().collect();
         for (cx,cz) in keys { for y in 0..128 { for z in 0..16 { for x in 0..16 {
-            let id=self.block(cx*16+x,y,cz*16+z); if id==0 {continue;}
+            let id=self.block_at(cx*16+x,y,cz*16+z); if id==0 {continue;}
             for (side,(corners,normal)) in FACES.iter().enumerate() {
                 if side==3 {continue;} // no underside faces anywhere
-                let neighbour=self.block(cx*16+x+normal[0],y+normal[1],cz*16+z+normal[2]);
+                let neighbour=self.block_at(cx*16+x+normal[0],y+normal[1],cz*16+z+normal[2]);
                 let visible=if id==Block::Water as u8 {neighbour==0} else {!solid(neighbour)};
                 if !visible {continue;}
                 let c=color(id,side);
