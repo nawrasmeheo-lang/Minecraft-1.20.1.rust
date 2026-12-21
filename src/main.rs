@@ -16,6 +16,7 @@ use windows::{
 mod world;
 mod texture;
 mod physics;
+mod resources;
 use world::{Block, Vertex, World};
 use physics::{raycast, PlayerPhysics};
 use winit::{
@@ -179,6 +180,17 @@ unsafe fn compile(src:&[u8],entry:&[u8],target:&[u8])->Result<ID3DBlob>{
 }
 
 fn main()->Result<()> {
+    let resource_paths = resources::load_resource_paths();
+    eprintln!("Resource configuration: {}", resource_paths.config_file.display());
+    if let Some(root) = &resource_paths.prism_root {
+        eprintln!("Prism Launcher detected: {}", root.display());
+    } else {
+        eprintln!("Prism Launcher was not detected; add resource folders to resource_paths.txt.");
+    }
+    for path in &resource_paths.directories {
+        eprintln!("Resource folder: {}", path.display());
+    }
+
     let event_loop=EventLoop::new().expect("event loop");
     let window=WindowBuilder::new().with_title("Rust Voxel Engine - DX11 | WASD + Mouse | Chunks: 6")
         .with_inner_size(winit::dpi::LogicalSize::new(960.0,540.0)).build(&event_loop).expect("window");
