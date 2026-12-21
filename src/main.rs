@@ -6,7 +6,7 @@ use windows::{
     Win32::{
         Foundation::{BOOL, HMODULE, HWND},
         Graphics::{
-            Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob},
+            Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob},
             Direct3D11::*,
             Dxgi::{Common::*, *},
             Direct3D::Fxc::D3DCompile,
