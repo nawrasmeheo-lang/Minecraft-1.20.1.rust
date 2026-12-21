@@ -80,7 +80,7 @@ impl World {
         self.chunks.get(&(cx,cz)).map_or(0,|c|c.get(x.rem_euclid(16),y,z.rem_euclid(16)))
     }
     fn rebuild_mesh(&mut self) {
-        self.vertices.clear();
+        // Drop the previous mesh allocation now; the renderer also replaces its old GPU buffer.\n        self.vertices=Vec::new();
         // Six faces; each is emitted only when its neighbour is non-solid.
         const FACES:[([[i32;3];4],[i32;3]);6]=[
           ([[[0,0,0],[0,1,0],[1,1,0],[1,0,0]][0],[[0,0,0],[0,1,0],[1,1,0],[1,0,0]][1],[[0,0,0],[0,1,0],[1,1,0],[1,0,0]][2],[[0,0,0],[0,1,0],[1,1,0],[1,0,0]][3]],[0,0,-1]),
