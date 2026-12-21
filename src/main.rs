@@ -205,7 +205,7 @@ fn main()->Result<()> {
                         _=>{}
                     }
                 },
-                WindowEvent::MouseInput{state:ElementState::Pressed,button:MouseButton::Middle,..} if !camera.locked=>{
+                WindowEvent::MouseInput{state:ElementState::Pressed,..} if !camera.locked=>{
                     camera.locked=window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_|window.set_cursor_grab(CursorGrabMode::Confined)).is_ok();
                     if camera.locked{window.set_cursor_visible(false);}
                 },
