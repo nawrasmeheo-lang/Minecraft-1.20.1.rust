@@ -6,7 +6,7 @@ use windows::{
     Win32::{
         Foundation::{BOOL, HMODULE, HWND},
         Graphics::{
-            Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, ID3DBlob},
+            Direct3D::{D3D_FEATURE_LEVEL, D3D_FEATURE_LEVEL_11_0, D3D_DRIVER_TYPE_HARDWARE, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_PRIMITIVE_TOPOLOGY_LINELIST, ID3DBlob},
             Direct3D11::*,
             Dxgi::{Common::*, *},
             Direct3D::Fxc::D3DCompile,
@@ -128,6 +128,21 @@ impl Renderer {
         let mut buffer=None;self.device.CreateBuffer(&desc,Some(&data),Some(&mut buffer))?;
         self.world_buffer=buffer;Ok(())
     }
+    unsafe fn draw_lines(&self,vertices:&[Vertex],mvp:Mat4) {
+        if vertices.is_empty(){return;}
+        let cb=CameraBuffer{mvp:mvp.to_cols_array_2d()};
+        self.context.UpdateSubresource(&self.constants,0,None,&cb as *const _ as *const c_void,0,0);
+        let desc=D3D11_BUFFER_DESC{ByteWidth:std::mem::size_of_val(vertices) as u32,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_VERTEX_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
+        let init=D3D11_SUBRESOURCE_DATA{pSysMem:vertices.as_ptr() as *const c_void,SysMemPitch:0,SysMemSlicePitch:0};
+        let mut buffer=None;
+        if self.device.CreateBuffer(&desc,Some(&init),Some(&mut buffer)).is_ok(){
+            let buffers=[buffer];let stride=[std::mem::size_of::<Vertex>() as u32];let offset=[0u32];
+            self.context.IASetVertexBuffers(0,1,Some(buffers.as_ptr()),Some(stride.as_ptr()),Some(offset.as_ptr()));
+            self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
+            self.context.Draw(vertices.len() as u32,0);
+            self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+    }
     unsafe fn draw(&self,camera:&Camera,_hit:Option<[i32;3]>) {
         let clear=[0.48,0.68,0.88,1.0];
         self.context.OMSetRenderTargets(Some(&[self.rtv.clone()]),self.depth.as_ref());
@@ -145,6 +160,15 @@ impl Renderer {
             self.context.IASetVertexBuffers(0,1,Some(buffers.as_ptr()),Some(stride.as_ptr()),Some(offset.as_ptr()));
             self.context.Draw(self.world_vertices,0);
         }
+        if let Some(p)=_hit {
+            let x=p[0] as f32;let y=p[1] as f32;let z=p[2] as f32;let e=0.003;
+            let q=[Vec3::new(x-e,y-e,z-e),Vec3::new(x+1.0+e,y-e,z-e),Vec3::new(x+1.0+e,y+1.0+e,z-e),Vec3::new(x-e,y+1.0+e,z-e),Vec3::new(x-e,y-e,z+1.0+e),Vec3::new(x+1.0+e,y-e,z+1.0+e),Vec3::new(x+1.0+e,y+1.0+e,z+1.0+e),Vec3::new(x-e,y+1.0+e,z+1.0+e)];
+            let edges=[0usize,1,1,2,2,3,3,0,4,5,5,6,6,7,7,4,0,4,1,5,2,6,3,7];
+            let lines:Vec<Vertex>=edges.iter().map(|i|Vertex{position:q[*i].to_array(),color:[0.0,0.0,0.0]}).collect();
+            self.draw_lines(&lines,camera.view_projection(self.width as f32,self.height as f32));
+        }
+        let cross=[Vertex{position:[-0.018,0.0,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.018,0.0,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.0,-0.032,0.0],color:[0.0,0.0,0.0]},Vertex{position:[0.0,0.032,0.0],color:[0.0,0.0,0.0]}];
+        self.draw_lines(&cross,Mat4::IDENTITY);
         let _=self.swap.Present(1,DXGI_PRESENT(0));
     }
 }
