@@ -16,9 +16,10 @@ use windows::{
 mod world;
 mod texture;
 mod physics;
-use world::{Vertex, World};
+use world::{Block, Vertex, World};
+use physics::{raycast, PlayerPhysics};
 use winit::{
-    event::{DeviceEvent, ElementState, Event, KeyEvent, WindowEvent},
+    event::{DeviceEvent, ElementState, Event, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{CursorGrabMode, WindowBuilder},
@@ -47,15 +48,11 @@ impl Camera {
     fn forward(&self) -> Vec3 {
         Vec3::new(self.yaw.sin()*self.pitch.cos(), self.pitch.sin(), self.yaw.cos()*self.pitch.cos()).normalize()
     }
-    fn update(&mut self, dt:f32) {
-        let f=self.forward(); let right=f.cross(Vec3::Y).normalize_or_zero();
-        let speed=5.0*dt;
-        if self.keys[0] { self.position += f*speed; }
-        if self.keys[1] { self.position -= f*speed; }
-        if self.keys[2] { self.position -= right*speed; }
-        if self.keys[3] { self.position += right*speed; }
-        if self.keys[4] { self.position.y += speed; }
-        if self.keys[5] { self.position.y -= speed; }
+    fn wish(&self) -> Vec3 {
+        let f=Vec3::new(self.forward().x,0.0,self.forward().z).normalize_or_zero();
+        let right=f.cross(Vec3::Y).normalize_or_zero(); let mut v=Vec3::ZERO;
+        if self.keys[0]{v+=f;} if self.keys[1]{v-=f;} if self.keys[2]{v-=right;} if self.keys[3]{v+=right;}
+        v.normalize_or_zero()*5.0
     }
     fn view_projection(&self,w:f32,h:f32)->Mat4 {
         let view=Mat4::look_at_rh(self.position,self.position+self.forward(),Vec3::Y);
@@ -131,7 +128,7 @@ impl Renderer {
         let mut buffer=None;self.device.CreateBuffer(&desc,Some(&data),Some(&mut buffer))?;
         self.world_buffer=buffer;Ok(())
     }
-    unsafe fn draw(&self,camera:&Camera) {
+    unsafe fn draw(&self,camera:&Camera,_hit:Option<[i32;3]>) {
         let clear=[0.48,0.68,0.88,1.0];
         self.context.OMSetRenderTargets(Some(&[self.rtv.clone()]),self.depth.as_ref());
         self.context.ClearRenderTargetView(self.rtv.as_ref().unwrap(),&clear);
@@ -167,7 +164,7 @@ fn main()->Result<()> {
     };
     let size=window.inner_size();
     let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1))?};
-    let mut camera=Camera::new();camera.position=Vec3::new(0.0,68.0,-8.0);let mut world=World::new(6);let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.upload_world(&world.vertices);};let mut last=Instant::now();
+    let mut camera=Camera::new();camera.position=Vec3::new(0.0,69.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,68.0,-8.0);let mut world=World::new(6);let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.upload_world(&world.vertices);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
         match event {
@@ -179,18 +176,31 @@ fn main()->Result<()> {
                     match code {
                         KeyCode::KeyW=>camera.keys[0]=down,KeyCode::KeyS=>camera.keys[1]=down,
                         KeyCode::KeyA=>camera.keys[2]=down,KeyCode::KeyD=>camera.keys[3]=down,
-                        KeyCode::Space=>camera.keys[4]=down,KeyCode::ShiftLeft=>camera.keys[5]=down,
+                        KeyCode::Space if down=>player.jump(),KeyCode::ShiftLeft=>camera.keys[5]=down,
                         KeyCode::Escape if down=>{camera.locked=false;let _=window.set_cursor_grab(CursorGrabMode::None);window.set_cursor_visible(true);},
                         _=>{}
                     }
                 },
-                WindowEvent::MouseInput{state:ElementState::Pressed,..} if !camera.locked=>{
+                WindowEvent::MouseInput{state:ElementState::Pressed,button:MouseButton::Middle,..} if !camera.locked=>{
                     camera.locked=window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_|window.set_cursor_grab(CursorGrabMode::Confined)).is_ok();
                     if camera.locked{window.set_cursor_visible(false);}
                 },
+                WindowEvent::MouseInput{state:ElementState::Pressed,button,..} if camera.locked=>{
+                    if let Some(hit)=raycast(&world,camera.position,camera.forward(),5.0){
+                        let changed=match button {
+                            MouseButton::Left=>world.set_block(hit.block[0],hit.block[1],hit.block[2],Block::Air as u8),
+                            MouseButton::Right=>world.set_block(hit.previous[0],hit.previous[1],hit.previous[2],Block::Dirt as u8),
+                            _=>false
+                        };
+                        if changed{unsafe{let _=renderer.upload_world(&world.vertices);}}
+                    }
+                },
                 WindowEvent::RedrawRequested=>{
                     let now=Instant::now();let dt=(now-last).as_secs_f32().min(0.05);last=now;
-                    camera.update(dt);if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.upload_world(&world.vertices);}}unsafe{renderer.draw(&camera);}
+                    player.step(&world,&mut feet,camera.wish(),dt);camera.position=feet+Vec3::Y*1.62;
+                    if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.upload_world(&world.vertices);}}
+                    let hit=raycast(&world,camera.position,camera.forward(),5.0).map(|h|h.block);
+                    unsafe{renderer.draw(&camera,hit);}
                 },
                 _=>{}
             },
