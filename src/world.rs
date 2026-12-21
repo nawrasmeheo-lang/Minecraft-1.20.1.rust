@@ -12,7 +12,7 @@ pub enum Block { Air=0, Grass=1, Dirt=2, Stone=3, Water=4 }
 
 #[derive(Clone, Copy, Debug, Default)]
 #[repr(C)]
-pub struct Vertex { pub position:[f32;3], pub color:[f32;3] }
+pub struct Vertex { pub position:[f32;3], pub color:[f32;3], pub uv:[f32;2] }
 
 pub struct Chunk { pub blocks: Vec<u8> }
 impl Chunk {
@@ -112,7 +112,7 @@ impl World {
                 let visible=if id==Block::Water as u8 {neighbour==0} else {!solid(neighbour)};
                 if !visible {continue;}
                 let c=color(id,side);
-                for i in [0usize,1,2,0,2,3] { let p=corners[i]; self.vertices.push(Vertex{position:[(cx*16+x+p[0]) as f32,(y+p[1]) as f32,(cz*16+z+p[2]) as f32],color:c}); }
+                for i in [0usize,1,2,0,2,3] { let p=corners[i]; self.vertices.push(Vertex{position:[(cx*16+x+p[0]) as f32,(y+p[1]) as f32,(cz*16+z+p[2]) as f32],color:c,uv:[if i==0||i==3{0.0}else{1.0},if i<2{1.0}else{0.0}]}); }
             }
         }}}}
     }
