@@ -182,8 +182,11 @@ impl World {
         // Throttle requests: one new job per frame; generation itself is off-thread.
         if let Some((x,z))=self.queue.pop_front(){if self.pending.insert((x,z)){let _=self.tx.send(Job{cx:x,cz:z,seed:self.seed});}}
         while let Ok((x,z,job_seed,mut chunk))=self.rx.try_recv(){
+            // A result from an older seed must never clear the pending marker
+            // belonging to a newer request for the same chunk coordinates.
+            if job_seed!=self.seed { continue; }
             self.pending.remove(&(x,z));
-            if job_seed!=self.seed || !wanted.contains(&(x,z)){continue;}
+            if !wanted.contains(&(x,z)){continue;}
             if let Some(saved)=self.load_chunk((x,z)){chunk=saved;}
             self.chunks.insert((x,z),chunk);changed=true;
         }
