@@ -185,7 +185,7 @@ impl ResourceManager {
                 let mut bytes = Vec::new();
                 entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 return Ok(bytes);
-            }
+            };
         }
         let path = self.vanilla.get(&logical).ok_or_else(|| format!("resource not found: {logical}"))?;
         fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
