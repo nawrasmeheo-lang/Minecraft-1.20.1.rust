@@ -3,7 +3,7 @@ use image::{imageops::FilterType, RgbaImage};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub const TILE: u32 = 16;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UvRect { pub min: [f32;2], pub max: [f32;2] }
 pub struct TextureAtlas {
     pub image: RgbaImage,
