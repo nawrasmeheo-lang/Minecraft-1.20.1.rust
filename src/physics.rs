@@ -57,7 +57,7 @@ impl PlayerPhysics {
         let accel=if self.grounded{settings.ground_acceleration}else{settings.air_acceleration};
         let target=Vec3::new(wish.x,0.0,wish.z);
         let horizontal=Vec3::new(self.velocity.x,0.0,self.velocity.z);
-        let next=if target.length_squared()>0.0001 {horizontal.move_towards(target,accel*dt)} else {horizontal.move_towards(Vec3::ZERO,settings.friction*dt)};
+        let next=approach(horizontal,if target.length_squared()>0.0001{target}else{Vec3::ZERO},if target.length_squared()>0.0001{accel*dt}else{settings.friction*dt});
         self.velocity.x=next.x;self.velocity.z=next.z;
         if self.swimming {
             self.velocity.y=(self.velocity.y-settings.gravity*0.28*dt).max(-3.0);
@@ -92,6 +92,7 @@ impl PlayerPhysics {
         } else if self.velocity.y>0.0 {self.fall_distance=0.0;}
     }
 }
+fn approach(current:Vec3,target:Vec3,max_delta:f32)->Vec3{let delta=target-current;let len=delta.length();if len<=max_delta||len==0.0{target}else{current+delta/len*max_delta}}
 fn is_solid(id:u8)->bool{id!=Block::Air as u8&&id!=Block::Water as u8&&id!=Block::Leaves as u8&&id!=Block::Flower as u8}
 fn collides(w:&World,p:Vec3,r:f32,h:f32)->bool{
     let min=Vec3::new(p.x-r,p.y,p.z-r);let max=Vec3::new(p.x+r-0.0001,p.y+h-0.0001,p.z+r-0.0001);
@@ -114,11 +115,12 @@ pub fn raycast(world:&World,origin:Vec3,direction:Vec3,max_distance:f32)->Option
     let mut tmax=[if dir.x>0.0{((cell[0]+1) as f32-origin.x)/dir.x}else if dir.x<0.0{(origin.x-cell[0] as f32)/-dir.x}else{f32::INFINITY},
       if dir.y>0.0{((cell[1]+1) as f32-origin.y)/dir.y}else if dir.y<0.0{(origin.y-cell[1] as f32)/-dir.y}else{f32::INFINITY},
       if dir.z>0.0{((cell[2]+1) as f32-origin.z)/dir.z}else if dir.z<0.0{(origin.z-cell[2] as f32)/-dir.z}else{f32::INFINITY}];
+    let mut distance=0.0;
     loop{
         let id=world.block_at(cell[0],cell[1],cell[2]);
-        if id!=Block::Air as u8&&id!=Block::Water as u8{return Some(Hit{block:cell,previous,distance:tmax.iter().copied().fold(0.0,f32::min).max(0.0)});}
+        if id!=Block::Air as u8&&id!=Block::Water as u8{return Some(Hit{block:cell,previous,distance});}
         previous=cell;
         let axis=if tmax[0]<tmax[1]{if tmax[0]<tmax[2]{0}else{2}}else if tmax[1]<tmax[2]{1}else{2};
-        let distance=tmax[axis];if distance>max_distance{return None;}cell[axis]+=step[axis];tmax[axis]+=inv[axis];
+        distance=tmax[axis];if distance>max_distance{return None;}cell[axis]+=step[axis];tmax[axis]+=inv[axis];
     }
 }
