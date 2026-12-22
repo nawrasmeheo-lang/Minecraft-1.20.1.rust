@@ -336,6 +336,24 @@ mod tests {
         assert_eq!(mesh.len(),36);
     }
     #[test]
+    fn model_mesh_uses_model_faces_and_atlas_uvs() {
+        let mut chunk=Chunk::empty(Biome::Plains);
+        chunk.blocks[index(1,1,1)]=Block::Stone as u8;
+        let texture="assets/minecraft/textures/block/stone.png".to_string();
+        let faces=["west","east","down","up","north","south"].iter().map(|direction|crate::block_assets::ModelFace{
+            direction:(*direction).to_string(),texture:texture.clone(),uv:None,rotation:0,cullface:None,tintindex:None
+        }).collect();
+        let part=crate::block_assets::ModelPart{model:"minecraft:block/stone".into(),x_rotation:0,y_rotation:0,uvlock:false,weight:1,
+            elements:vec![crate::block_assets::ModelElement{from:crate::block_assets::Vec3{x:0.0,y:0.0,z:0.0},to:crate::block_assets::Vec3{x:16.0,y:16.0,z:16.0},faces,rotation:None,shade:true}]};
+        let mut registry=crate::block_assets::BlockModelRegistry::default();
+        registry.texture_paths.insert(texture.clone());registry.blocks.insert("stone".into(),vec![part]);
+        let neighbors=HashMap::from([((0,0),chunk.clone())]);
+        let mesh=model_mesh(&chunk,0,0,&neighbors,&registry);
+        assert_eq!(mesh.len(),36);
+        assert!(mesh.iter().any(|vertex|vertex.uv[0]>0.0||vertex.uv[1]>0.0));
+    }
+
+    #[test]
     fn chunk_save_round_trip_preserves_voxels() {
         let root=std::env::temp_dir().join(format!("voxel-world-test-{}",std::process::id()));
         let mut w=World::with_seed(2,77);
