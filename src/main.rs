@@ -20,7 +20,7 @@ mod physics;
 mod resources;
 mod block_assets;
 use world::{Block, Vertex, World};
-use physics::{raycast, PlayerPhysics};
+use physics::{raycast, ControllerInput, ControllerSettings, PlayerPhysics};
 use winit::{
     event::{DeviceEvent, ElementState, Event, KeyEvent, MouseButton, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
@@ -45,10 +45,10 @@ float4 main(In i) : SV_TARGET { float4 texel=atlas.Sample(atlas_sampler, i.uv); 
 struct CameraBuffer { mvp: [[f32; 4]; 4] }
 
 struct Camera {
-    position: Vec3, yaw: f32, pitch: f32, keys: [bool; 6], locked: bool,
+    position: Vec3, yaw: f32, pitch: f32, keys: [bool; 7], locked: bool, sensitivity: f32,
 }
 impl Camera {
-    fn new() -> Self { Self { position: Vec3::new(0.0,0.0,-5.0), yaw: 0.0, pitch: 0.0, keys:[false;6], locked:false } }
+    fn new() -> Self { Self { position: Vec3::new(0.0,0.0,-5.0), yaw: 0.0, pitch: 0.0, keys:[false;7], locked:false, sensitivity:std::env::var("VOXEL_SENSITIVITY").ok().and_then(|v|v.parse::<f32>().ok()).filter(|v|v.is_finite()&&*v>0.0).unwrap_or(0.002) } }
     fn forward(&self) -> Vec3 {
         Vec3::new(self.yaw.sin()*self.pitch.cos(), self.pitch.sin(), self.yaw.cos()*self.pitch.cos()).normalize()
     }
@@ -296,7 +296,7 @@ fn main()->Result<()> {
     };
     let size=window.inner_size();
     let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1),&resource_manager,&block_models)?};
-    let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_block_models(block_models.clone());world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.sync_world(&world);};let mut last=Instant::now();
+    let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let controller_settings=ControllerSettings{sensitivity:camera.sensitivity,..ControllerSettings::default()};let mut selected_block=Block::Dirt as u8;let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_block_models(block_models.clone());world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.sync_world(&world);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
         match event {
@@ -308,7 +308,7 @@ fn main()->Result<()> {
                     match code {
                         KeyCode::KeyW=>camera.keys[0]=down,KeyCode::KeyS=>camera.keys[1]=down,
                         KeyCode::KeyA=>camera.keys[2]=down,KeyCode::KeyD=>camera.keys[3]=down,
-                        KeyCode::Space if down=>player.jump(),KeyCode::ShiftLeft=>camera.keys[5]=down,
+                        KeyCode::Space=>camera.keys[6]=down,KeyCode::ShiftLeft|KeyCode::ShiftRight=>camera.keys[4]=down,KeyCode::ControlLeft|KeyCode::ControlRight=>camera.keys[5]=down,\n                        KeyCode::Digit1 if down=>selected_block=Block::Grass as u8,KeyCode::Digit2 if down=>selected_block=Block::Dirt as u8,KeyCode::Digit3 if down=>selected_block=Block::Stone as u8,KeyCode::Digit4 if down=>selected_block=Block::Wood as u8,KeyCode::Digit5 if down=>selected_block=Block::Leaves as u8,
                         KeyCode::F5 if down=>{
                             match unsafe { renderer.reload_resources(&mut resource_manager, &mut world) } {
                                 Ok(()) => eprintln!("[resources] Hot reload completed."),
@@ -327,7 +327,7 @@ fn main()->Result<()> {
                     if let Some(hit)=raycast(&world,camera.position,camera.forward(),5.0){
                         let changed=match button {
                             MouseButton::Left=>world.set_block(hit.block[0],hit.block[1],hit.block[2],Block::Air as u8),
-                            MouseButton::Right=>world.set_block(hit.previous[0],hit.previous[1],hit.previous[2],Block::Dirt as u8),
+                            MouseButton::Right=>{let p=hit.previous;let intersects=p[0] as f32+1.0>feet.x-player.half_width&&p[0] as f32<feet.x+player.half_width&&p[1] as f32+1.0>feet.y&&p[1] as f32<feet.y+player.height&&p[2] as f32+1.0>feet.z-player.half_width&&p[2] as f32<feet.z+player.half_width;if intersects{false}else{world.set_block(p[0],p[1],p[2],selected_block)}},
                             _=>false
                         };
                         if changed{unsafe{let _=renderer.sync_world(&world);}}
@@ -335,7 +335,7 @@ fn main()->Result<()> {
                 },
                 WindowEvent::RedrawRequested=>{
                     let now=Instant::now();let dt=(now-last).as_secs_f32().min(0.05);last=now;
-                    player.step(&world,&mut feet,camera.wish(),dt);camera.position=feet+Vec3::Y*1.62;
+                    let wish=camera.wish();player.step_controller(&world,&mut feet,ControllerInput{forward:wish.z,strafe:wish.x,jump:camera.keys[6],sprint:camera.keys[4],sneak:camera.keys[5]},controller_settings,dt);camera.position=feet+Vec3::Y*1.62;
                     if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.sync_world(&world);}}
                     let hit=raycast(&world,camera.position,camera.forward(),5.0).map(|h|h.block);
                     let vp=camera.view_projection(renderer.width as f32,renderer.height as f32);
@@ -346,7 +346,7 @@ fn main()->Result<()> {
                 _=>{}
             },
             Event::DeviceEvent{event:DeviceEvent::MouseMotion{delta},..} if camera.locked=>{
-                camera.yaw+=(delta.0 as f32)*0.002;camera.pitch-=(delta.1 as f32)*0.002;
+                camera.yaw+=(delta.0 as f32)*camera.sensitivity;camera.pitch-=(delta.1 as f32)*camera.sensitivity;
                 camera.pitch=camera.pitch.clamp(-1.54,1.54);
             },
             Event::AboutToWait=>window.request_redraw(),
