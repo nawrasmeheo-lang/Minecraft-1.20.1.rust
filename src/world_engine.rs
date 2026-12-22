@@ -107,9 +107,13 @@ fn block_color(id:u8,face:usize)->[f32;3] {
 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 struct Cell { id:u8, face:u8 }
-fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,world:&World)->Vec<Vertex> {
+fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,neighbors:&HashMap<(i32,i32),Chunk>)->Vec<Vertex> {
     let mut out=Vec::new();
-    // Six orientations. Each 2D slice is merged into maximal equal-material rectangles.
+    let block_at=|x:i32,y:i32,z:i32| -> u8 {
+        if !(0..WORLD_H).contains(&y) { return 0; }
+        let key=(x.div_euclid(16),z.div_euclid(16));
+        neighbors.get(&key).map_or(0,|c|c.get(x.rem_euclid(16),y,z.rem_euclid(16)))
+    };
     for axis in 0..3 {let u=(axis+1)%3;let v=(axis+2)%3;
         for sign in [-1i32,1] {for slice in 0..[16,16,WORLD_H][axis] {
             let width=[16,16,WORLD_H][u];let height=[16,16,WORLD_H][v];
@@ -118,8 +122,7 @@ fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,world:&World)->Vec<Vertex> {
                 let mut p=[0i32;3];p[axis]=slice;p[u]=i;p[v]=j;
                 let wx=cx*16+p[0];let wz=cz*16+p[2];let id=chunk.get(p[0],p[1],p[2]);
                 if id==0 {continue;}
-                let mut q=p;q[axis]+=sign;
-                let nid=world.block_at(wx+if axis==0{sign}else{0},p[1]+if axis==1{sign}else{0},wz+if axis==2{sign}else{0});
+                let nid=block_at(wx+if axis==0{sign}else{0},p[1]+if axis==1{sign}else{0},wz+if axis==2{sign}else{0});
                 let visible=if id==Block::Water as u8 {nid==0} else {!solid(nid)};
                 if visible {mask[(j*width+i) as usize]=Some(Cell{id,face:(axis*2+(sign>0) as usize) as u8});}
             }}
@@ -144,9 +147,12 @@ fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,world:&World)->Vec<Vertex> {
 }
 
 struct Job {cx:i32,cz:i32,seed:u32}
+struct MeshJob { key:(i32,i32), chunk:Chunk, neighbors:HashMap<(i32,i32),Chunk> }
 pub struct World {
     chunks:HashMap<(i32,i32),Chunk>, pending:HashSet<(i32,i32)>,
     tx:mpsc::Sender<Job>, rx:mpsc::Receiver<(i32,i32,u32,Chunk)>,
+    mesh_tx:mpsc::Sender<MeshJob>, mesh_rx:mpsc::Receiver<((i32,i32),Vec<Vertex>)>,
+    mesh_pending:HashSet<(i32,i32)>, chunk_meshes:HashMap<(i32,i32),Vec<Vertex>>,
     pub view_distance:i32, pub vertices:Vec<Vertex>, pub seed:u32,
     save_dir:Option<PathBuf>, dirty:HashSet<(i32,i32)>, queue:VecDeque<(i32,i32)>,
 }
@@ -161,7 +167,12 @@ impl World {
             let Ok(job)=job else{return};let chunk=generate_chunk(job.cx,job.cz,job.seed);
             if done_tx.send((job.cx,job.cz,job.seed,chunk)).is_err(){return;}
         }).expect("chunk worker");
-        Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
+        let (mesh_tx,mesh_jobs)=mpsc::channel::<MeshJob>();let (mesh_done,mesh_rx)=mpsc::channel();
+        thread::Builder::new().name("chunk-mesher".into()).spawn(move||while let Ok(job)=mesh_jobs.recv(){
+            let mesh=greedy_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors);
+            if mesh_done.send((job.key,mesh)).is_err(){break;}
+        }).expect("mesh worker");
+        Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,mesh_tx,mesh_rx,mesh_pending:HashSet::new(),chunk_meshes:HashMap::new(),view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
     }
     pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}
     pub fn loaded_chunks(&self)->usize{self.chunks.len()}
@@ -176,7 +187,7 @@ impl World {
         let mut changed=false;
         // Persist and unload chunks outside the bounded working set.
         let gone:Vec<_>=self.chunks.keys().filter(|k|!wanted.contains(k)).copied().collect();
-        for key in gone {if self.dirty.remove(&key){self.save_chunk(key);}self.chunks.remove(&key);changed=true;}
+        for key in gone {if self.dirty.remove(&key){self.save_chunk(key);}self.chunks.remove(&key);self.chunk_meshes.remove(&key);self.mesh_pending.remove(&key);changed=true;}
         self.queue=wanted.iter().filter(|k|!self.chunks.contains_key(k)&&!self.pending.contains(k)).copied().collect();
         self.queue.make_contiguous().sort_by_key(|(x,z)|(x-cx).pow(2)+(z-cz).pow(2));
         // Throttle requests: one new job per frame; generation itself is off-thread.
@@ -188,20 +199,33 @@ impl World {
             self.pending.remove(&(x,z));
             if !wanted.contains(&(x,z)){continue;}
             if let Some(saved)=self.load_chunk((x,z)){chunk=saved;}
-            self.chunks.insert((x,z),chunk);changed=true;
+            self.chunks.insert((x,z),chunk);self.schedule_mesh_neighborhood((x,z));changed=true;
         }
-        if changed{self.rebuild_mesh();}changed
+        while let Ok((key,mesh))=self.mesh_rx.try_recv(){self.mesh_pending.remove(&key);if self.chunks.contains_key(&key){self.chunk_meshes.insert(key,mesh);self.rebuild_vertex_list();changed=true;}}
+        changed
     }
     pub fn set_block(&mut self,x:i32,y:i32,z:i32,id:u8)->bool {
         if !(0..WORLD_H).contains(&y){return false;}let key=(x.div_euclid(16),z.div_euclid(16));
         let Some(c)=self.chunks.get_mut(&key) else{return false;};let slot=index(x.rem_euclid(16),y,z.rem_euclid(16));
-        if c.blocks[slot]==id{return false;}c.blocks[slot]=id;c.dirty=true;self.dirty.insert(key);self.rebuild_mesh();true
+        if c.blocks[slot]==id{return false;}c.blocks[slot]=id;c.dirty=true;self.dirty.insert(key);self.schedule_mesh_neighborhood(key);true
     }
-    pub fn rebuild(&mut self){self.rebuild_mesh();}
-    fn rebuild_mesh(&mut self){
+    pub fn rebuild(&mut self){let keys:Vec<_>=self.chunks.keys().copied().collect();for key in keys{self.schedule_mesh(key);}}
+    fn schedule_mesh_neighborhood(&mut self,key:(i32,i32)){
+        for dz in -1..=1 {for dx in -1..=1 {
+            let k=(key.0+dx,key.1+dz);if self.chunks.contains_key(&k){self.schedule_mesh(k);}
+        }}
+    }
+    fn schedule_mesh(&mut self,key:(i32,i32)){
+        if self.mesh_pending.contains(&key){return;}
+        let Some(chunk)=self.chunks.get(&key).cloned() else{return;};
+        let mut neighbors=HashMap::new();
+        for dz in -1..=1 {for dx in -1..=1 {let k=(key.0+dx,key.1+dz);if let Some(c)=self.chunks.get(&k){neighbors.insert(k,c.clone());}}}
+        if self.mesh_tx.send(MeshJob{key,chunk,neighbors}).is_ok(){self.mesh_pending.insert(key);}
+    }
+    fn rebuild_vertex_list(&mut self){
         self.vertices.clear();
-        let keys:Vec<_>=self.chunks.keys().copied().collect();
-        for (x,z) in keys {if let Some(c)=self.chunks.get(&(x,z)){self.vertices.extend(greedy_mesh(c,x,z,self));}}
+        let mut keys:Vec<_>=self.chunk_meshes.keys().copied().collect();keys.sort_unstable();
+        for key in keys {if let Some(mesh)=self.chunk_meshes.get(&key){self.vertices.extend_from_slice(mesh);}}
     }
     fn chunk_path(&self,key:(i32,i32))->Option<PathBuf>{self.save_dir.as_ref().map(|p|p.join(format!("chunk_{}_{}.bin",key.0,key.1)))}
     fn save_chunk(&self,key:(i32,i32)){
@@ -216,7 +240,7 @@ impl World {
         Some(Chunk{blocks,biome:Biome::Plains,dirty:false})
     }
     pub fn save_all(&mut self){let keys:Vec<_>=self.dirty.iter().copied().collect();for k in keys{self.save_chunk(k);}self.dirty.clear();}
-    pub fn set_seed(&mut self,seed:u32){if self.seed!=seed{self.save_all();self.seed=seed;self.chunks.clear();self.pending.clear();self.dirty.clear();self.vertices.clear();}}
+    pub fn set_seed(&mut self,seed:u32){if self.seed!=seed{self.save_all();self.seed=seed;self.chunks.clear();self.pending.clear();self.dirty.clear();self.vertices.clear();self.chunk_meshes.clear();self.mesh_pending.clear();}}
     /// Conservative sphere-vs-AABB chunk visibility test; planes are [a,b,c,d].
     pub fn visible_chunks(&self,planes:[[f32;4];6])->Vec<(i32,i32)>{
         self.chunks.keys().copied().filter(|(cx,cz)|{
@@ -251,8 +275,9 @@ mod tests {
         let mut c=Chunk::empty(Biome::Plains);
         c.blocks[index(1,1,1)]=Block::Stone as u8;
         w.chunks.insert((0,0),c);
-        w.rebuild_mesh();
-        assert_eq!(w.vertices.len(),36);
+        let neighbors=HashMap::from([((0,0),c.clone())]);
+        let mesh=greedy_mesh(&c,0,0,&neighbors);
+        assert_eq!(mesh.len(),36);
     }
     #[test]
     fn chunk_save_round_trip_preserves_voxels() {
