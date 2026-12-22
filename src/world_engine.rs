@@ -1,0 +1,223 @@
+//! Memory-conscious chunked world engine: deterministic terrain, async generation,
+//! greedy meshing, biome decoration, persistence and frustum tests.
+use noise::{NoiseFn, Perlin};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc, Mutex},
+    thread,
+};
+
+pub const CHUNK_W: i32 = 16;
+pub const WORLD_H: i32 = 384;
+const AREA: usize = 256;
+const VOLUME: usize = AREA * WORLD_H as usize;
+const SEA_LEVEL: i32 = 62;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Block {
+    Air=0, Grass=1, Dirt=2, Stone=3, Water=4, Sand=5, Snow=6,
+    Wood=7, Leaves=8, CoalOre=9, IronOre=10, GoldOre=11, DiamondOre=12,
+    Gravel=13, Bedrock=14, Cactus=15, Flower=16,
+}
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct Vertex { pub position:[f32;3], pub color:[f32;3], pub uv:[f32;2] }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Biome { Plains, Forest, Desert, Mountains, Taiga, Ocean }
+#[derive(Clone)]
+pub struct Chunk { pub blocks: Vec<u8>, pub biome: Biome, pub dirty: bool }
+impl Chunk {
+    pub fn empty(biome:Biome)->Self { Self{blocks:vec![0;VOLUME],biome,dirty:true} }
+    #[inline] pub fn get(&self,x:i32,y:i32,z:i32)->u8 {
+        if !(0..16).contains(&x)||!(0..WORLD_H).contains(&y)||!(0..16).contains(&z){0}
+        else{self.blocks[index(x,y,z)]}
+    }
+}
+#[inline] fn index(x:i32,y:i32,z:i32)->usize { y as usize*AREA+z as usize*16+x as usize }
+#[inline] fn solid(id:u8)->bool { id!=0 && id!=Block::Water as u8 && id!=Block::Leaves as u8 && id!=Block::Flower as u8 }
+fn hash(seed:u32,x:i32,y:i32,z:i32)->u32 {
+    let mut n=seed ^ (x as u32).wrapping_mul(0x9E3779B9) ^ (y as u32).wrapping_mul(0x85EBCA6B) ^ (z as u32).wrapping_mul(0xC2B2AE35);
+    n^=n>>16;n=n.wrapping_mul(0x7FEB352D);n^=n>>15;n=n.wrapping_mul(0x846CA68B);n^(n>>16)
+}
+fn biome_at(seed:u32,n:&Perlin,x:i32,z:i32)->Biome {
+    let t=n.get([x as f64/520.0+seed as f64*0.0001,z as f64/520.0]) as f32;
+    let m=n.get([x as f64/310.0+71.0,z as f64/310.0-29.0]) as f32;
+    if t < -0.48 {Biome::Ocean} else if m>0.48 {Biome::Mountains}
+    else if t>0.48 {if m>0.05 {Biome::Taiga}else{Biome::Forest}}
+    else if m < -0.48 {Biome::Desert} else {Biome::Plains}
+}
+fn terrain_height(n:&Perlin,b:Biome,x:i32,z:i32)->i32 {
+    let a=n.get([x as f64/180.0,z as f64/180.0]) as f32;
+    let d=n.get([x as f64/43.0+20.0,z as f64/43.0]) as f32;
+    let r=n.get([x as f64/13.0,z as f64/13.0]) as f32;
+    let base=match b {Biome::Ocean=>39.0,Biome::Desert=>69.0,Biome::Mountains=>111.0,Biome::Taiga=>76.0,_=>72.0};
+    let amp=match b {Biome::Ocean=>9.0,Biome::Mountains=>70.0,_=>22.0};
+    (base+a*amp+d*7.0+r*2.0).clamp(5.0,350.0) as i32
+}
+fn generate_chunk(cx:i32,cz:i32,seed:u32)->Chunk {
+    let n=Perlin::new(seed); let mut c=Chunk::empty(biome_at(seed,&n,cx*16+8,cz*16+8));
+    let mut heights=[0i32;256];
+    for z in 0..16 {for x in 0..16 {
+        let wx=cx*16+x;let wz=cz*16+z;let b=biome_at(seed,&n,wx,wz);
+        let h=terrain_height(&n,b,wx,wz);heights[(z*16+x) as usize]=h;
+        for y in 0..=h {
+            let cave=n.get([wx as f64/31.0,y as f64/24.0,wz as f64/31.0]);
+            let cave2=n.get([wx as f64/17.0+91.0,y as f64/19.0,wz as f64/17.0]);
+            let cave_open=y>5 && y<h-4 && cave>0.57 && cave2>0.05;
+            let id=if y==0 {Block::Bedrock as u8}
+                else if cave_open {Block::Air as u8}
+                else if y==h {match b {Biome::Desert=>Block::Sand as u8,Biome::Mountains if h>245=>Block::Snow as u8,_=>Block::Grass as u8}}
+                else if y>h-5 {match b {Biome::Desert=>Block::Sand as u8,_=>Block::Dirt as u8}}
+                else {let ore=hash(seed,wx,y,wz)%10000;
+                    if y<18 && ore<8 {Block::DiamondOre as u8}
+                    else if y<42 && ore<36 {Block::GoldOre as u8}
+                    else if y<96 && ore<130 {Block::IronOre as u8}
+                    else if y<180 && ore<430 {Block::CoalOre as u8}
+                    else {Block::Stone as u8}};
+            c.blocks[index(x,y,z)]=id;
+        }
+        if h<SEA_LEVEL {for y in h+1..=SEA_LEVEL {c.blocks[index(x,y,z)]=Block::Water as u8;}}
+        if h>SEA_LEVEL && matches!(b,Biome::Plains|Biome::Forest|Biome::Taiga) && hash(seed,wx,0,wz)%100<5 {
+            let tree_h=4+(hash(seed,wx,1,wz)%3) as i32;
+            for dy in 1..=tree_h {if h+dy<WORLD_H {c.blocks[index(x,h+dy,z)]=Block::Wood as u8;}}
+            for dy in tree_h-1..=tree_h+2 {for dz in -2i32..=2 {for dx in -2i32..=2 {
+                let xx=x+dx;let zz=z+dz;let yy=h+dy;
+                if (0..16).contains(&xx)&&(0..16).contains(&zz)&&(0..WORLD_H).contains(&yy)&&dx*dx+dz*dz<=5&&c.blocks[index(xx,yy,zz)]==0 {
+                    c.blocks[index(xx,yy,zz)]=Block::Leaves as u8;
+                }
+            }}}
+        } else if b==Biome::Desert && hash(seed,wx,2,wz)%1000<7 {
+            for dy in 1..=3 {if h+dy<WORLD_H {c.blocks[index(x,h+dy,z)]=Block::Cactus as u8;}}
+        } else if b==Biome::Plains && hash(seed,wx,3,wz)%100<3 && h+1<WORLD_H {
+            c.blocks[index(x,h+1,z)]=Block::Flower as u8;
+        }
+    }}
+    c.dirty=true;c
+}
+
+fn block_color(id:u8,face:usize)->[f32;3] {
+    let c=match id {1=>[0.32,0.68,0.22],2=>[0.48,0.31,0.17],3=>[0.48,0.49,0.51],4=>[0.16,0.38,0.78],5=>[0.78,0.70,0.43],6=>[0.90,0.93,0.98],7=>[0.38,0.23,0.10],8=>[0.20,0.52,0.16],9=>[0.25,0.25,0.25],10=>[0.72,0.55,0.40],11=>[0.92,0.72,0.20],12=>[0.15,0.82,0.85],13=>[0.52,0.50,0.46],14=>[0.20,0.20,0.20],15=>[0.15,0.58,0.22],16=>[0.95,0.35,0.48],_=>[1.0;3]};
+    let k=match face {2=>1.0,3=>0.48,4|5=>0.72,_=>0.82};[c[0]*k,c[1]*k,c[2]*k]
+}
+#[derive(Clone,Copy,PartialEq,Eq)]
+struct Cell { id:u8, face:u8 }
+fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,world:&World)->Vec<Vertex> {
+    let mut out=Vec::new();
+    // Six orientations. Each 2D slice is merged into maximal equal-material rectangles.
+    for axis in 0..3 {let u=(axis+1)%3;let v=(axis+2)%3;
+        for sign in [-1i32,1] {for slice in 0..[16,16,WORLD_H][axis] {
+            let width=[16,16,WORLD_H][u];let height=[16,16,WORLD_H][v];
+            let mut mask=vec![None::<Cell>;(width*height) as usize];
+            for j in 0..height {for i in 0..width {
+                let mut p=[0i32;3];p[axis]=slice;p[u]=i;p[v]=j;
+                let wx=cx*16+p[0];let wz=cz*16+p[2];let id=chunk.get(p[0],p[1],p[2]);
+                if id==0 {continue;}
+                let mut q=p;q[axis]+=sign;
+                let nid=world.block_at(wx+if axis==0{sign}else{0},p[1]+if axis==1{sign}else{0},wz+if axis==2{sign}else{0});
+                let visible=if id==Block::Water as u8 {nid==0} else {!solid(nid)};
+                if visible {mask[(j*width+i) as usize]=Some(Cell{id,face:(axis*2+(sign>0) as usize) as u8});}
+            }}
+            let mut j=0;
+            while j<height {let mut i=0;
+                while i<width {let Some(cell)=mask[(j*width+i) as usize] else{i+=1;continue;};
+                    let mut w=1;while i+w<width&&mask[(j*width+i+w) as usize]==Some(cell){w+=1;}
+                    let mut h=1; 'grow:while j+h<height {for k in 0..w {if mask[((j+h)*width+i+k) as usize]!=Some(cell){break 'grow;}}h+=1;}
+                    for yy in j..j+h {for xx in i..i+w {mask[(yy*width+xx) as usize]=None;}}
+                    let mut p=[0f32;3];p[axis]=slice as f32+if sign>0{1.0}else{0.0};p[u]=i as f32;p[v]=j as f32;
+                    let mut du=[0f32;3];du[u]=w as f32;let mut dv=[0f32;3];dv[v]=h as f32;
+                    let a=p;let b=[p[0]+du[0],p[1]+du[1],p[2]+du[2]];let c=[b[0]+dv[0],b[1]+dv[1],b[2]+dv[2]];let d=[p[0]+dv[0],p[1]+dv[1],p[2]+dv[2]];
+                    let pts=if sign>0{[a,b,c,a,c,d]}else{[a,d,c,a,c,b]};
+                    let color=block_color(cell.id,cell.face as usize);
+                    for point in pts {out.push(Vertex{position:[point[0]+(cx*16) as f32,point[1],point[2]+(cz*16) as f32],color,uv:[0.0,0.0]});}
+                    i+=w;
+                }j+=1;
+            }
+        }}
+    }
+    out
+}
+
+struct Job {cx:i32,cz:i32,seed:u32}
+pub struct World {
+    chunks:HashMap<(i32,i32),Chunk>, pending:HashSet<(i32,i32)>,
+    tx:mpsc::Sender<Job>, rx:mpsc::Receiver<(i32,i32,Chunk)>,
+    pub view_distance:i32, pub vertices:Vec<Vertex>, pub seed:u32,
+    save_dir:Option<PathBuf>, dirty:HashSet<(i32,i32)>, queue:VecDeque<(i32,i32)>,
+}
+impl World {
+    pub fn new(view_distance:i32)->Self {Self::with_seed(view_distance,0x51A7)}
+    pub fn with_seed(view_distance:i32,seed:u32)->Self {
+        let (job_tx,job_rx)=mpsc::channel::<Job>();let (done_tx,done_rx)=mpsc::channel();
+        let shared=Arc::new(Mutex::new(job_rx));
+        // A single worker bounds peak memory and avoids contention on 4GB systems.
+        let worker=shared.clone();thread::Builder::new().name("chunk-generator".into()).spawn(move||loop{
+            let job=match worker.lock(){Ok(rx)=>rx.recv(),Err(_)=>return};
+            let Ok(job)=job else{return};let chunk=generate_chunk(job.cx,job.cz,job.seed);
+            if done_tx.send((job.cx,job.cz,chunk)).is_err(){return;}
+        }).expect("chunk worker");
+        Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
+    }
+    pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}
+    pub fn loaded_chunks(&self)->usize{self.chunks.len()}
+    pub fn block_at(&self,x:i32,y:i32,z:i32)->u8{
+        if !(0..WORLD_H).contains(&y){return 0;}let cx=x.div_euclid(16);let cz=z.div_euclid(16);
+        self.chunks.get(&(cx,cz)).map_or(0,|c|c.get(x.rem_euclid(16),y,z.rem_euclid(16)))
+    }
+    pub fn update(&mut self,px:f32,pz:f32)->bool {
+        let cx=(px.floor() as i32).div_euclid(16);let cz=(pz.floor() as i32).div_euclid(16);let r=self.view_distance;
+        let mut wanted=HashSet::new();
+        for z in -r..=r {for x in -r..=r {if x*x+z*z<=r*r{wanted.insert((cx+x,cz+z));}}}
+        let mut changed=false;
+        // Persist and unload chunks outside the bounded working set.
+        let gone:Vec<_>=self.chunks.keys().filter(|k|!wanted.contains(k)).copied().collect();
+        for key in gone {if self.dirty.remove(&key){self.save_chunk(key);}self.chunks.remove(&key);changed=true;}
+        self.queue=wanted.iter().filter(|k|!self.chunks.contains_key(k)&&!self.pending.contains(k)).copied().collect();
+        self.queue.make_contiguous().sort_by_key(|(x,z)|(x-cx).pow(2)+(z-cz).pow(2));
+        // Throttle requests: one new job per frame; generation itself is off-thread.
+        if let Some((x,z))=self.queue.pop_front(){if self.pending.insert((x,z)){let _=self.tx.send(Job{cx:x,cz:z,seed:self.seed});}}
+        while let Ok((x,z,mut chunk))=self.rx.try_recv(){
+            self.pending.remove(&(x,z));
+            if !wanted.contains(&(x,z)){continue;}
+            if self.load_chunk((x,z)).is_some(){chunk=self.load_chunk((x,z)).unwrap();}
+            self.chunks.insert((x,z),chunk);changed=true;
+        }
+        if changed{self.rebuild_mesh();}changed
+    }
+    pub fn set_block(&mut self,x:i32,y:i32,z:i32,id:u8)->bool {
+        if !(0..WORLD_H).contains(&y){return false;}let key=(x.div_euclid(16),z.div_euclid(16));
+        let Some(c)=self.chunks.get_mut(&key) else{return false;};let slot=index(x.rem_euclid(16),y,z.rem_euclid(16));
+        if c.blocks[slot]==id{return false;}c.blocks[slot]=id;c.dirty=true;self.dirty.insert(key);self.rebuild_mesh();true
+    }
+    pub fn rebuild(&mut self){self.rebuild_mesh();}
+    fn rebuild_mesh(&mut self){
+        self.vertices.clear();
+        let keys:Vec<_>=self.chunks.keys().copied().collect();
+        for (x,z) in keys {if let Some(c)=self.chunks.get(&(x,z)){self.vertices.extend(greedy_mesh(c,x,z,self));}}
+    }
+    fn chunk_path(&self,key:(i32,i32))->Option<PathBuf>{self.save_dir.as_ref().map(|p|p.join(format!("chunk_{}_{}.bin",key.0,key.1)))}
+    fn save_chunk(&self,key:(i32,i32)){
+        let (Some(path),Some(c))=(self.chunk_path(key),self.chunks.get(&key)) else{return;};
+        if let Some(parent)=path.parent(){let _=fs::create_dir_all(parent);}
+        if let Ok(mut f)=File::create(path){let _=f.write_all(b"VXCH1");let _=f.write_all(&self.seed.to_le_bytes());let _=f.write_all(&c.blocks);}
+    }
+    fn load_chunk(&self,key:(i32,i32))->Option<Chunk>{
+        let mut f=File::open(self.chunk_path(key)?).ok()?;let mut magic=[0;5];f.read_exact(&mut magic).ok()?;
+        if &magic!=b"VXCH1"{return None;}let mut seed=[0;4];f.read_exact(&mut seed).ok()?;if u32::from_le_bytes(seed)!=self.seed{return None;}
+        let mut blocks=vec![0;VOLUME];f.read_exact(&mut blocks).ok()?;
+        Some(Chunk{blocks,biome:Biome::Plains,dirty:false})
+    }
+    pub fn save_all(&mut self){let keys:Vec<_>=self.dirty.iter().copied().collect();for k in keys{self.save_chunk(k);}self.dirty.clear();}
+    pub fn set_seed(&mut self,seed:u32){if self.seed!=seed{self.save_all();self.seed=seed;self.chunks.clear();self.pending.clear();self.dirty.clear();self.vertices.clear();}}
+    /// Conservative sphere-vs-AABB chunk visibility test; planes are [a,b,c,d].
+    pub fn visible_chunks(&self,planes:[[f32;4];6])->Vec<(i32,i32)>{
+        self.chunks.keys().copied().filter(|(cx,cz)|{
+            let center=[*cx as f32*16.0+8.0,192.0,*cz as f32*16.0+8.0];
+            let radius=(192.0f32*192.0+128.0*128.0).sqrt();
+            planes.iter().all(|p|p[0]*center[0]+p[1]*center[1]+p[2]*center[2]+p[3]>=-radius)
+        }).collect()
+    }
+}
