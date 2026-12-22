@@ -38,7 +38,7 @@ impl TextureAtlas {
         }
         Ok(Self{image,tiles,columns,rows})
     }
-    pub fn uv(&self,name:&str)->Option<UvRect>{self.tiles.get(&name.to_ascii_lowercase()).copied()}
+    pub fn uv_by_filename(&self,name:&str)->Option<UvRect>{self.tiles.get(&name.to_ascii_lowercase()).copied()}
 }
 
 impl TextureAtlas {
@@ -62,7 +62,7 @@ impl TextureAtlas {
         for (index, logical) in names.iter().enumerate() {
             let source = resources.load_png(logical)
                 .map_err(|e| format!("Cannot load model texture {logical}: {e}"))?;
-            let tile = source.resize_exact(TILE, TILE, FilterType::Nearest);
+            let tile = image::imageops::resize(&source, TILE, TILE, FilterType::Nearest);
             let x = (index as u32 % columns) * TILE;
             let y = (index as u32 / columns) * TILE;
             image::imageops::replace(&mut image, &tile, x as i64, y as i64);
