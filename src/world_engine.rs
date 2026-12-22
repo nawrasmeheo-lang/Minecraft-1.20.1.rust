@@ -176,6 +176,7 @@ impl World {
     }
     pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}
     pub fn loaded_chunks(&self)->usize{self.chunks.len()}
+    pub fn mesh_chunks(&self)->impl Iterator<Item=((i32,i32),&[Vertex])>{self.chunk_meshes.iter().map(|(k,v)|(*k,v.as_slice()))}
     pub fn block_at(&self,x:i32,y:i32,z:i32)->u8{
         if !(0..WORLD_H).contains(&y){return 0;}let cx=x.div_euclid(16);let cz=z.div_euclid(16);
         self.chunks.get(&(cx,cz)).map_or(0,|c|c.get(x.rem_euclid(16),y,z.rem_euclid(16)))
