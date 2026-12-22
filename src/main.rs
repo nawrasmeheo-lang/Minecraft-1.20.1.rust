@@ -71,7 +71,7 @@ struct Renderer {
     constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffers: HashMap<(i32,i32),(ID3D11Buffer,u32)>, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, width:u32, height:u32,
 }
 impl Renderer {
-    unsafe fn new(hwnd:HWND,w:u32,h:u32, resource_manager: &crate::resources::ResourceManager)->Result<Self> {
+    unsafe fn new(hwnd:HWND,w:u32,h:u32, resource_manager: &crate::resources::ResourceManager, block_models: &crate::block_assets::BlockModelRegistry)->Result<Self> {
         let desc=DXGI_SWAP_CHAIN_DESC {
             BufferDesc:DXGI_MODE_DESC { Width:w, Height:h, RefreshRate:DXGI_RATIONAL{Numerator:60,Denominator:1}, Format:DXGI_FORMAT_R8G8B8A8_UNORM, ScanlineOrdering:DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED, Scaling:DXGI_MODE_SCALING_UNSPECIFIED },
             SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0}, BufferUsage:DXGI_USAGE_RENDER_TARGET_OUTPUT,
@@ -98,7 +98,7 @@ impl Renderer {
         let mut input_layout=None;device.CreateInputLayout(&elements,vs_bytes,Some(&mut input_layout))?;
         let mut ps=None; let ps_bytes=std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8,ps_blob.GetBufferSize());
         device.CreatePixelShader(ps_bytes,None,Some(&mut ps))?;
-        let atlas = crate::texture::TextureAtlas::from_resources(&resource_manager)
+        let atlas = crate::texture::TextureAtlas::from_model_registry(resource_manager, block_models)
             .map_err(|e| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), format!("Texture atlas: {e}")))?;
         let atlas_desc = D3D11_TEXTURE2D_DESC { Width: atlas.image.width(), Height: atlas.image.height(), MipLevels: 1, ArraySize: 1,
             Format: DXGI_FORMAT_R8G8B8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC{Count:1,Quality:0}, Usage:D3D11_USAGE_DEFAULT,
@@ -127,7 +127,13 @@ impl Renderer {
         for message in resources.diagnostics() {
             eprintln!("[resources] {message}");
         }
-        let atlas = crate::texture::TextureAtlas::from_resources(resources)
+        let models = crate::block_assets::BlockModelRegistry::load(resources, &[
+            "grass_block", "dirt", "stone", "water", "sand", "snow", "oak_log",
+            "oak_leaves", "coal_ore", "iron_ore", "gold_ore", "diamond_ore",
+            "gravel", "bedrock", "cactus", "dandelion", "oak_slab", "oak_stairs",
+            "oak_fence", "oak_door", "glass"
+        ]);
+        let atlas = crate::texture::TextureAtlas::from_model_registry(resources, &models)
             .map_err(|e| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), format!("Resource reload failed: {e}")))?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: atlas.image.width(), Height: atlas.image.height(), MipLevels: 1, ArraySize: 1,
@@ -285,7 +291,7 @@ fn main()->Result<()> {
         _=>panic!("This renderer requires Windows"),
     };
     let size=window.inner_size();
-    let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1),&resource_manager)?};
+    let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1),&resource_manager,&block_models)?};
     let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.sync_world(&world);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
