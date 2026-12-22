@@ -292,7 +292,7 @@ fn main()->Result<()> {
     };
     let size=window.inner_size();
     let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1),&resource_manager,&block_models)?};
-    let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.sync_world(&world);};let mut last=Instant::now();
+    let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_block_models(block_models.clone());world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.sync_world(&world);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
         match event {
