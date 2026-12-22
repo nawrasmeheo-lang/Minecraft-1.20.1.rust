@@ -124,7 +124,7 @@ impl Renderer {
         context.RSSetViewports(Some(&[vp]));
         Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffers:HashMap::new(),atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),blend_state:blend_state.unwrap(),width:w,height:h})
     }
-    unsafe fn reload_resources(&mut self, resources: &mut crate::resources::ResourceManager) -> Result<()> {
+    unsafe fn reload_resources(&mut self, resources: &mut crate::resources::ResourceManager, world: &mut World) -> Result<()> {
         resources.reload();
         for message in resources.diagnostics() {
             eprintln!("[resources] {message}");
@@ -135,6 +135,7 @@ impl Renderer {
             "gravel", "bedrock", "cactus", "dandelion", "oak_slab", "oak_stairs",
             "oak_fence", "oak_door", "glass"
         ]);
+        world.set_block_models(models.clone());
         let atlas = crate::texture::TextureAtlas::from_model_registry(resources, &models)
             .map_err(|e| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), format!("Resource reload failed: {e}")))?;
         let desc = D3D11_TEXTURE2D_DESC {
@@ -309,7 +310,7 @@ fn main()->Result<()> {
                         KeyCode::KeyA=>camera.keys[2]=down,KeyCode::KeyD=>camera.keys[3]=down,
                         KeyCode::Space if down=>player.jump(),KeyCode::ShiftLeft=>camera.keys[5]=down,
                         KeyCode::F5 if down=>{
-                            match unsafe { renderer.reload_resources(&mut resource_manager) } {
+                            match unsafe { renderer.reload_resources(&mut resource_manager, &mut world) } {
                                 Ok(()) => eprintln!("[resources] Hot reload completed."),
                                 Err(error) => eprintln!("[resources] Hot reload failed: {error}"),
                             }
