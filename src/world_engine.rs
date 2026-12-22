@@ -277,7 +277,7 @@ mod tests {
         let mut w=World::with_seed(2,1);
         let mut c=Chunk::empty(Biome::Plains);
         c.blocks[index(1,1,1)]=Block::Stone as u8;
-        w.chunks.insert((0,0),c);
+        w.chunks.insert((0,0),c.clone());
         let neighbors=HashMap::from([((0,0),c.clone())]);
         let mesh=greedy_mesh(&c,0,0,&neighbors);
         assert_eq!(mesh.len(),36);
