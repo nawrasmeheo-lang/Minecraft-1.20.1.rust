@@ -337,7 +337,10 @@ mod model_coverage_tests {
         let mut chunk=Chunk::empty(Biome::Plains);
         chunk.blocks[index(0,10,0)]=Block::Stone as u8;
         let mut registry=crate::block_assets::BlockModelRegistry::default();
-        registry.blocks.insert("stone".into(),Vec::new());
+        let face=crate::block_assets::ModelFace{direction:"up".into(),texture:"stone".into(),uv:None,rotation:0,cullface:None,tintindex:None};
+        let part=crate::block_assets::ModelPart{model:"minecraft:block/stone".into(),x_rotation:0,y_rotation:0,uvlock:false,weight:1,
+            elements:vec![crate::block_assets::ModelElement{from:crate::block_assets::Vec3{x:0.0,y:0.0,z:0.0},to:crate::block_assets::Vec3{x:16.0,y:16.0,z:16.0},faces:vec![face],rotation:None,shade:true}]};
+        registry.blocks.insert("stone".into(),vec![part]);
         assert!(model_registry_covers_chunk(&chunk,&registry));
     }
 }
