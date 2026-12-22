@@ -314,13 +314,14 @@ impl ResourceManager {
             let model = self.read_json(&model_file)?;
             if let Some(map) = model.get("textures").and_then(|v| v.as_object()) {
                 for (key, value) in map {
-                    if let Some(value) = value.as_str() { textures.insert(key.clone(), value.to_string()); }
+                    if let Some(value) = value.as_str() { textures.entry(key.clone()).or_insert_with(|| value.to_string()); }
                 }
             }
             if let Some(parent) = model.get("parent").and_then(|v| v.as_str()) { model_id = parent.to_string(); }
             else { break; }
         }
         let mut value = textures.get(face).or_else(|| textures.get("all"))
+            .or_else(|| textures.get("side")).or_else(|| textures.get("top"))
             .or_else(|| textures.get("texture")).ok_or_else(|| format!("Texture key '{face}' not found for {block}"))?.clone();
         for _ in 0..16 {
             if let Some(key) = value.strip_prefix('#') {
