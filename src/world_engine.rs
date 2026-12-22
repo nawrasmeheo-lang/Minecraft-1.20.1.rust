@@ -144,7 +144,7 @@ fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,world:&World)->Vec<Vertex> {
 struct Job {cx:i32,cz:i32,seed:u32}
 pub struct World {
     chunks:HashMap<(i32,i32),Chunk>, pending:HashSet<(i32,i32)>,
-    tx:mpsc::Sender<Job>, rx:mpsc::Receiver<(i32,i32,Chunk)>,
+    tx:mpsc::Sender<Job>, rx:mpsc::Receiver<(i32,i32,u32,Chunk)>,
     pub view_distance:i32, pub vertices:Vec<Vertex>, pub seed:u32,
     save_dir:Option<PathBuf>, dirty:HashSet<(i32,i32)>, queue:VecDeque<(i32,i32)>,
 }
@@ -157,7 +157,7 @@ impl World {
         let worker=shared.clone();thread::Builder::new().name("chunk-generator".into()).spawn(move||loop{
             let job=match worker.lock(){Ok(rx)=>rx.recv(),Err(_)=>return};
             let Ok(job)=job else{return};let chunk=generate_chunk(job.cx,job.cz,job.seed);
-            if done_tx.send((job.cx,job.cz,chunk)).is_err(){return;}
+            if done_tx.send((job.cx,job.cz,job.seed,chunk)).is_err(){return;}
         }).expect("chunk worker");
         Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
     }
@@ -179,10 +179,10 @@ impl World {
         self.queue.make_contiguous().sort_by_key(|(x,z)|(x-cx).pow(2)+(z-cz).pow(2));
         // Throttle requests: one new job per frame; generation itself is off-thread.
         if let Some((x,z))=self.queue.pop_front(){if self.pending.insert((x,z)){let _=self.tx.send(Job{cx:x,cz:z,seed:self.seed});}}
-        while let Ok((x,z,mut chunk))=self.rx.try_recv(){
+        while let Ok((x,z,job_seed,mut chunk))=self.rx.try_recv(){
             self.pending.remove(&(x,z));
-            if !wanted.contains(&(x,z)){continue;}
-            if self.load_chunk((x,z)).is_some(){chunk=self.load_chunk((x,z)).unwrap();}
+            if job_seed!=self.seed || !wanted.contains(&(x,z)){continue;}
+            if let Some(saved)=self.load_chunk((x,z)){chunk=saved;}
             self.chunks.insert((x,z),chunk);changed=true;
         }
         if changed{self.rebuild_mesh();}changed
