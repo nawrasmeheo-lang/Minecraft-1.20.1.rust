@@ -112,7 +112,7 @@ impl EntityEngine {
                 let x=player.x+((n as f32*2.399).cos()*18.0);let z=player.z+((n as f32*2.399).sin()*18.0);
                 let ix=x.floor() as i32;let iz=z.floor() as i32;let mut y=world::WORLD_H-2;
                 while y>1 && world.block_at(ix,y,iz)==0 {y-=1;} if y<=1{continue;}
-                let ground=world.block_at(ix,y,iz);let above=world.block_at(ix,y+1,iz);if above!=0{continue;}
+                let above=world.block_at(ix,y+1,iz);if above!=0{continue;}
                 let biome=world.biome_at(ix,iz);
                 let kind=if night {match n%4{0=>EntityKind::Zombie,1=>EntityKind::Skeleton,2=>EntityKind::Creeper,_=>EntityKind::Spider}}
                     else {match biome {
@@ -139,5 +139,24 @@ impl EntityEngine {
         }
         self.entities.retain(|e|e.state!=AiState::Dead);
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn entity_kinds_cover_requested_mobs() {
+        assert_eq!(EntityKind::ALL.len(), 8);
+        assert!(EntityKind::Zombie.hostile());
+        assert!(!EntityKind::Cow.hostile());
+    }
+    #[test]
+    fn damage_transitions_entity_to_dead() {
+        let mut engine=EntityEngine{definitions:HashMap::new(),entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:8};
+        let id=engine.spawn(EntityKind::Chicken,Vec3::ZERO);
+        assert!(!engine.damage(id,2.0));
+        assert!(engine.damage(id,2.0));
+        assert_eq!(engine.entities[0].state,AiState::Dead);
     }
 }
