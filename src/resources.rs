@@ -172,28 +172,26 @@ impl ResourceManager {
             diagnostics: Vec::new(), stamp: Vec::new(),
         };
         let mut seen = HashSet::new();
-        let mut roots = Vec::new();
+        let mut candidates = Vec::new();
         for path in &paths.directories {
             if path.is_file() && path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
-                if seen.insert(path.clone()) { manager.packs.push(PackSource::Zip(path.clone())); }
+                if seen.insert(path.clone()) { candidates.push(PackSource::Zip(path.clone())); }
             } else if path.is_dir() {
                 if pack_root(path) {
-                    roots.push(path.clone());
+                    if seen.insert(path.clone()) { candidates.push(PackSource::Directory(path.clone())); }
                 } else if path.file_name().and_then(|s| s.to_str()) == Some("resourcepacks") {
                     let mut entries: Vec<_> = fs::read_dir(path).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
                     entries.sort();
                     for item in entries {
-                        if item.is_dir() && pack_root(&item) && seen.insert(item.clone()) { roots.push(item); }
+                        if item.is_dir() && pack_root(&item) && seen.insert(item.clone()) { candidates.push(PackSource::Directory(item)); }
                         else if item.is_file() && item.extension().and_then(|s| s.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("zip"))
-                            && seen.insert(item.clone()) { manager.packs.push(PackSource::Zip(item)); }
+                            && seen.insert(item.clone()) { candidates.push(PackSource::Zip(item)); }
                     }
                 }
             }
         }
-        // User directory entries are kept in their declared order. The first pack wins.
-        for root in roots {
-            if seen.insert(root.clone()) { manager.packs.push(PackSource::Directory(root)); }
-        }
+        // User directory entries and discovered ZIP/folder packs retain their order. First pack wins.
+        manager.packs = candidates;
 
         if let (Some(assets), Some(index_id)) = (&paths.assets_root, &paths.asset_index) {
             let index_path = assets.join("indexes").join(format!("{index_id}.json"));
