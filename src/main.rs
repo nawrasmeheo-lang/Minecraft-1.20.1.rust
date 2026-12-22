@@ -335,7 +335,7 @@ fn main()->Result<()> {
                 },
                 WindowEvent::RedrawRequested=>{
                     let now=Instant::now();let dt=(now-last).as_secs_f32().min(0.05);last=now;
-                    let wish=camera.wish();player.step_controller(&world,&mut feet,ControllerInput{forward:wish.z,strafe:wish.x,jump:camera.keys[6],sprint:camera.keys[4],sneak:camera.keys[5]},controller_settings,dt);camera.position=feet+Vec3::Y*1.62;
+                    let wish=camera.wish();player.step_controller(&world,&mut feet,ControllerInput{forward:wish.z,strafe:wish.x,jump:camera.keys[6],sprint:camera.keys[4],sneak:camera.keys[5]},controller_settings,dt);if player.last_fall_damage>0.0{eprintln!("[player] fall damage: {:.0}; health: {:.0}/20",player.last_fall_damage,player.health);}camera.position=feet+Vec3::Y*1.62;
                     if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.sync_world(&world);}}
                     let hit=raycast(&world,camera.position,camera.forward(),5.0).map(|h|h.block);
                     let vp=camera.view_projection(renderer.width as f32,renderer.height as f32);
