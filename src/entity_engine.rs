@@ -18,8 +18,19 @@ impl EntityKind {
 pub struct Bone { pub name:String, pub parent:Option<usize>, pub pivot:Vec3, pub rotation:Vec3 }
 #[derive(Clone, Debug, Default)]
 pub struct EntityModel { pub source:String, pub texture:String, pub bones:Vec<Bone>, pub geometry:Vec<[Vec3;3]>, pub animations:HashMap<String,Vec<AnimationKey>> }
+impl EntityModel {
+    /// Linearly samples a named bone track; angles are expressed in degrees.
+    pub fn sample_bone_rotation(&self, animation:&str, bone:&str, time:f32)->Option<Vec3> {
+        let mut keys:Vec<_>=self.animations.get(animation)?.iter().filter(|k|k.bone.as_deref()==Some(bone)).collect();
+        if keys.is_empty(){return self.bones.iter().find(|b|b.name==bone).map(|b|b.rotation);}
+        keys.sort_by(|a,b|a.time.total_cmp(&b.time));
+        if time<=keys[0].time{return Some(keys[0].rotation);}
+        for pair in keys.windows(2){if time<=pair[1].time{let span=(pair[1].time-pair[0].time).max(f32::EPSILON);let t=((time-pair[0].time)/span).clamp(0.0,1.0);return Some(pair[0].rotation.lerp(pair[1].rotation,t));}}
+        keys.last().map(|k|k.rotation)
+    }
+}
 #[derive(Clone, Copy, Debug)]
-pub struct AnimationKey { pub time:f32, pub rotation:Vec3 }
+pub struct AnimationKey { pub time:f32, pub bone:Option<String>, pub rotation:Vec3 }
 pub trait MimodelAdapter { fn decode(&self, bytes:&[u8])->Result<EntityModel,String>; }
 
 fn vec3(v:Option<&Value>, default:Vec3)->Vec3 {
@@ -71,7 +82,7 @@ impl EntityDefinition {
         if model.texture.is_empty(){model.texture=texture_candidates_for(id);}
         if let Ok(anim)=resources.read_json(&format!("assets/minecraft/animations/entity/{id}.json")) {
             if let Some(map)=anim.get("animations").and_then(Value::as_object){for (name,seq) in map {
-                let mut keys=Vec::new();if let Some(frames)=seq.as_array(){for (i,f) in frames.iter().enumerate(){keys.push(AnimationKey{time:f.get("time").and_then(Value::as_f64).unwrap_or(i as f64) as f32,rotation:vec3(f.get("rotation"),Vec3::ZERO)});}}
+                let mut keys=Vec::new();if let Some(frames)=seq.as_array(){for (i,f) in frames.iter().enumerate(){keys.push(AnimationKey{time:f.get("time").and_then(Value::as_f64).unwrap_or(i as f64) as f32,bone:f.get("bone").and_then(Value::as_str).map(str::to_string),rotation:vec3(f.get("rotation"),Vec3::ZERO)});}}
                 model.animations.insert(name.clone(),keys);
             }}
         }
