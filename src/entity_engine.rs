@@ -113,9 +113,14 @@ impl EntityEngine {
                 let ix=x.floor() as i32;let iz=z.floor() as i32;let mut y=world::WORLD_H-2;
                 while y>1 && world.block_at(ix,y,iz)==0 {y-=1;} if y<=1{continue;}
                 let ground=world.block_at(ix,y,iz);let above=world.block_at(ix,y+1,iz);if above!=0{continue;}
+                let biome=world.biome_at(ix,iz);
                 let kind=if night {match n%4{0=>EntityKind::Zombie,1=>EntityKind::Skeleton,2=>EntityKind::Creeper,_=>EntityKind::Spider}}
-                    else if ground==crate::world::Block::Sand as u8 {if n%3==0{EntityKind::Pig}else{EntityKind::Chicken}}
-                    else {match n%4{0=>EntityKind::Cow,1=>EntityKind::Pig,2=>EntityKind::Sheep,_=>EntityKind::Chicken}};
+                    else {match biome {
+                        crate::world::Biome::Desert=>if n%2==0{EntityKind::Pig}else{EntityKind::Chicken},
+                        crate::world::Biome::Forest|crate::world::Biome::Taiga=>if n%2==0{EntityKind::Cow}else{EntityKind::Sheep},
+                        crate::world::Biome::Plains=>match n%4{0=>EntityKind::Cow,1=>EntityKind::Pig,2=>EntityKind::Sheep,_=>EntityKind::Chicken},
+                        _=>if n%2==0{EntityKind::Chicken}else{EntityKind::Pig},
+                    }};
                 self.spawn(kind,Vec3::new(x,y as f32+1.02,z));spawned+=1;
             }events.spawned=spawned;
         }
