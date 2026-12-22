@@ -37,7 +37,7 @@ Out main(In v) { Out o; o.pos=mul(mvp,float4(v.pos,1)); o.color=v.color; o.uv=v.
 const PS: &[u8] = br#"
 Texture2D atlas : register(t0); SamplerState atlas_sampler : register(s0);
 struct In { float4 pos : SV_POSITION; float3 color : COLOR; float2 uv : TEXCOORD0; };
-float4 main(In i) : SV_TARGET { return atlas.Sample(atlas_sampler, i.uv) * float4(i.color,1); }
+float4 main(In i) : SV_TARGET { float4 texel=atlas.Sample(atlas_sampler, i.uv); clip(texel.a-0.01); return texel * float4(i.color,1); }
 "#;
 
 #[repr(C)]
@@ -68,7 +68,7 @@ struct Renderer {
     device: ID3D11Device, context: ID3D11DeviceContext, swap: IDXGISwapChain,
     rtv: Option<ID3D11RenderTargetView>, depth: Option<ID3D11DepthStencilView>,
     _depth_tex: Option<ID3D11Texture2D>, vs: ID3D11VertexShader, ps: ID3D11PixelShader,
-    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffers: HashMap<(i32,i32),(ID3D11Buffer,u32)>, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, width:u32, height:u32,
+    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffers: HashMap<(i32,i32),(ID3D11Buffer,u32)>, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, blend_state: ID3D11BlendState, width:u32, height:u32,
 }
 impl Renderer {
     unsafe fn new(hwnd:HWND,w:u32,h:u32, resource_manager: &crate::resources::ResourceManager, block_models: &crate::block_assets::BlockModelRegistry)->Result<Self> {
@@ -114,13 +114,15 @@ impl Renderer {
             MaxAnisotropy:1, ComparisonFunc:D3D11_COMPARISON_NEVER, BorderColor:[0.0;4], MinLOD:0.0, MaxLOD:f32::MAX };
         let mut atlas_sampler = None;
         device.CreateSamplerState(&sampler_desc, Some(&mut atlas_sampler))?;
+        let blend_desc=D3D11_BLEND_DESC{AlphaToCoverageEnable:BOOL(0),IndependentBlendEnable:BOOL(0),RenderTarget:[D3D11_RENDER_TARGET_BLEND_DESC{BlendEnable:BOOL(1),SrcBlend:D3D11_BLEND_SRC_ALPHA,DestBlend:D3D11_BLEND_INV_SRC_ALPHA,BlendOp:D3D11_BLEND_OP_ADD,SrcBlendAlpha:D3D11_BLEND_ONE,DestBlendAlpha:D3D11_BLEND_INV_SRC_ALPHA,BlendOpAlpha:D3D11_BLEND_OP_ADD,RenderTargetWriteMask:D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8};8]};
+        let mut blend_state=None;device.CreateBlendState(&blend_desc,Some(&mut blend_state))?;
         let cb_desc=D3D11_BUFFER_DESC{ByteWidth:64,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_CONSTANT_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
         let mut constants=None; device.CreateBuffer(&cb_desc,None,Some(&mut constants))?;
         let mut rtv=rtv.unwrap(); let mut depth=depth.unwrap();
         context.OMSetRenderTargets(Some(&[Some(rtv.clone())]),Some(&depth));
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         context.RSSetViewports(Some(&[vp]));
-        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffers:HashMap::new(),atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),width:w,height:h})
+        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffers:HashMap::new(),atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),blend_state:blend_state.unwrap(),width:w,height:h})
     }
     unsafe fn reload_resources(&mut self, resources: &mut crate::resources::ResourceManager) -> Result<()> {
         resources.reload();
@@ -214,6 +216,7 @@ impl Renderer {
         self.context.IASetInputLayout(Some(&self.input_layout));
         self.context.PSSetShaderResources(0,Some(&[Some(self.atlas_view.clone())]));
         self.context.PSSetSamplers(0,Some(&[Some(self.atlas_sampler.clone())]));
+        self.context.OMSetBlendState(&self.blend_state,Some(&[0.0;4]),u32::MAX);
         self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         let stride=[std::mem::size_of::<Vertex>() as u32];let offset=[0u32];
         for key in visible {
