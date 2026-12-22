@@ -146,13 +146,63 @@ fn greedy_mesh(chunk:&Chunk,cx:i32,cz:i32,neighbors:&HashMap<(i32,i32),Chunk>)->
     out
 }
 
+
+fn block_model_name(id:u8)->Option<&'static str>{match id{
+    1=>Some("grass_block"),2=>Some("dirt"),3=>Some("stone"),4=>Some("water"),5=>Some("sand"),6=>Some("snow"),
+    7=>Some("oak_log"),8=>Some("oak_leaves"),9=>Some("coal_ore"),10=>Some("iron_ore"),11=>Some("gold_ore"),
+    12=>Some("diamond_ore"),13=>Some("gravel"),14=>Some("bedrock"),15=>Some("cactus"),16=>Some("dandelion"),_=>None
+}}
+fn model_mesh(chunk:&Chunk,cx:i32,cz:i32,neighbors:&HashMap<(i32,i32),Chunk>,registry:&crate::block_assets::BlockModelRegistry)->Vec<Vertex>{
+    let mut out=Vec::new();
+    let mut paths:Vec<_>=registry.texture_paths.iter().cloned().collect();paths.sort();paths.dedup();
+    let columns=(paths.len() as f32).sqrt().ceil().max(1.0) as u32;
+    let rows=(paths.len() as u32+columns-1)/columns;
+    let uv_for=|path:&str|->Option<([f32;2],[f32;2])>{let i=paths.binary_search_by(|v|v.as_str().cmp(path)).ok()? as u32;let x=(i%columns)*16;let y=(i/columns)*16;Some(([(x as f32+0.5)/(columns*16) as f32,(y as f32+0.5)/(rows*16) as f32],[(x as f32+15.5)/(columns*16) as f32,(y as f32+15.5)/(rows*16) as f32]))};
+    let block_at=|x:i32,y:i32,z:i32|->u8{if !(0..WORLD_H).contains(&y){return 0;}let key=(x.div_euclid(16),z.div_euclid(16));neighbors.get(&key).map_or(0,|c|c.get(x.rem_euclid(16),y,z.rem_euclid(16)))};
+    for y in 0..WORLD_H {for z in 0..16 {for x in 0..16 {
+        let id=chunk.get(x,y,z);if id==0{continue;}
+        let Some(name)=block_model_name(id) else{continue;};
+        let Some(parts)=registry.blocks.get(name) else{continue;};
+        for part in parts {for element in &part.elements {for face in &element.faces {
+            let axis=match face.direction.as_str(){"west"|"east"=>0,"down"|"up"=>1,"north"|"south"=>2,_=>continue};
+            let positive=matches!(face.direction.as_str(),"east"|"up"|"south");
+            let neighbor=block_at(cx*16+x+if axis==0{if positive{1}else{-1}}else{0},y+if axis==1{if positive{1}else{-1}}else{0},cz*16+z+if axis==2{if positive{1}else{-1}}else{0});
+            if face.cullface.is_some() && solid(neighbor){continue;}
+            let f=element.from;let t=element.to;
+            let (a,b,c,d)=match face.direction.as_str(){
+                "west"=>([f.x,f.y,f.z],[f.x,f.y,t.z],[f.x,t.y,t.z],[f.x,t.y,f.z]),
+                "east"=>([t.x,f.y,t.z],[t.x,f.y,f.z],[t.x,t.y,f.z],[t.x,t.y,t.z]),
+                "down"=>([f.x,f.y,t.z],[f.x,f.y,f.z],[t.x,f.y,f.z],[t.x,f.y,t.z]),
+                "up"=>([f.x,t.y,f.z],[f.x,t.y,t.z],[t.x,t.y,t.z],[t.x,t.y,f.z]),
+                "north"=>([t.x,f.y,f.z],[f.x,f.y,f.z],[f.x,t.y,f.z],[t.x,t.y,f.z]),
+                "south"=>([f.x,f.y,t.z],[t.x,f.y,t.z],[t.x,t.y,t.z],[f.x,t.y,t.z]),_=>continue};
+            let mut points=[a,b,c,d];
+            for p in &mut points {
+                let mut q=[p[0]-8.0,p[1]-8.0,p[2]-8.0];
+                let turns=(part.y_rotation/90)%4;for _ in 0..turns{q=[-q[2],q[1],q[0]];}
+                let xr=(part.x_rotation%360) as f32*std::f32::consts::PI/180.0;
+                let (sn,cs)=xr.sin_cos();let yy=q[1]*cs-q[2]*sn;let zz=q[1]*sn+q[2]*cs;
+                *p=[(q[0]+8.0)/16.0+x as f32+cx as f32*16.0,(yy+8.0)/16.0+y as f32,(zz+8.0)/16.0+z as f32+cz as f32*16.0];
+            }
+            let (uvmin,uvmax)=uv_for(&face.texture).unwrap_or(([0.0,0.0],[1.0,1.0]));
+            let uv=face.uv.unwrap_or(crate::block_assets::Uv{u0:0.0,v0:0.0,u1:16.0,v1:16.0});
+            let u0=uvmin[0]+(uv.u0/16.0)*(uvmax[0]-uvmin[0]);let u1=uvmin[0]+(uv.u1/16.0)*(uvmax[0]-uvmin[0]);
+            let v0=uvmin[1]+(uv.v0/16.0)*(uvmax[1]-uvmin[1]);let v1=uvmin[1]+(uv.v1/16.0)*(uvmax[1]-uvmin[1]);
+            let uvs=[[u0,v0],[u1,v0],[u1,v1],[u0,v1]];
+            let color=block_color(id,axis*2+positive as usize);
+            let order=if positive{[0,1,2,0,2,3]}else{[0,3,2,0,2,1]};
+            for index in order {let p=points[index];let uv=uvs[index];out.push(Vertex{position:p,color,uv});}
+        }}}
+    }}}
+    out
+}
 struct Job {cx:i32,cz:i32,seed:u32}
-struct MeshJob { key:(i32,i32), revision:u64, chunk:Chunk, neighbors:HashMap<(i32,i32),Chunk> }
+struct MeshJob { key:(i32,i32), revision:u64, chunk:Chunk, neighbors:HashMap<(i32,i32),Chunk>, models:Option<Arc<crate::block_assets::BlockModelRegistry>> }
 pub struct World {
     chunks:HashMap<(i32,i32),Chunk>, pending:HashSet<(i32,i32)>,
     tx:mpsc::Sender<Job>, rx:mpsc::Receiver<(i32,i32,u32,Chunk)>,
     mesh_tx:mpsc::Sender<MeshJob>, mesh_rx:mpsc::Receiver<((i32,i32),u64,Vec<Vertex>)>,
-    mesh_pending:HashSet<(i32,i32)>, mesh_revision:HashMap<(i32,i32),u64>, chunk_meshes:HashMap<(i32,i32),Vec<Vertex>>,
+    mesh_pending:HashSet<(i32,i32)>, mesh_revision:HashMap<(i32,i32),u64>, chunk_meshes:HashMap<(i32,i32),Vec<Vertex>>, models:Option<Arc<crate::block_assets::BlockModelRegistry>>,
     pub view_distance:i32, pub vertices:Vec<Vertex>, pub seed:u32,
     save_dir:Option<PathBuf>, dirty:HashSet<(i32,i32)>, queue:VecDeque<(i32,i32)>,
 }
@@ -169,12 +219,12 @@ impl World {
         }).expect("chunk worker");
         let (mesh_tx,mesh_jobs)=mpsc::channel::<MeshJob>();let (mesh_done,mesh_rx)=mpsc::channel();
         thread::Builder::new().name("chunk-mesher".into()).spawn(move||while let Ok(job)=mesh_jobs.recv(){
-            let mesh=greedy_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors);
+            let mesh=job.models.as_ref().map_or_else(||greedy_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors),|models|model_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors,models));
             if mesh_done.send((job.key,job.revision,mesh)).is_err(){break;}
         }).expect("mesh worker");
-        Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,mesh_tx,mesh_rx,mesh_pending:HashSet::new(),mesh_revision:HashMap::new(),chunk_meshes:HashMap::new(),view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
+        Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,mesh_tx,mesh_rx,mesh_pending:HashSet::new(),mesh_revision:HashMap::new(),chunk_meshes:HashMap::new(),models:None,view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
     }
-    pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}
+    pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}\n    pub fn set_block_models(&mut self,models:crate::block_assets::BlockModelRegistry){self.models=Some(Arc::new(models));self.rebuild();}
     pub fn loaded_chunks(&self)->usize{self.chunks.len()}
     pub fn mesh_chunks(&self)->impl Iterator<Item=((i32,i32),&[Vertex])>{self.chunk_meshes.iter().map(|(k,v)|(*k,v.as_slice()))}
     pub fn block_at(&self,x:i32,y:i32,z:i32)->u8{
@@ -223,7 +273,7 @@ impl World {
         let Some(chunk)=self.chunks.get(&key).cloned() else{return;};
         let mut neighbors=HashMap::new();
         for dz in -1..=1 {for dx in -1..=1 {let k=(key.0+dx,key.1+dz);if let Some(c)=self.chunks.get(&k){neighbors.insert(k,c.clone());}}}
-        if self.mesh_tx.send(MeshJob{key,revision,chunk,neighbors}).is_ok(){self.mesh_pending.insert(key);}
+        if self.mesh_tx.send(MeshJob{key,revision,chunk,neighbors,models:self.models.clone()}).is_ok(){self.mesh_pending.insert(key);}
     }
     fn rebuild_vertex_list(&mut self){
         self.vertices.clear();
