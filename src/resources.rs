@@ -1,200 +1,365 @@
-//! Local resource path discovery for Prism Launcher and user-selected folders.
-//!
-//! Put one directory per line in `resource_paths.txt` beside the executable.
-//! Lines beginning with # are comments. Paths may be absolute or relative to
-//! the executable directory. This module only discovers folders; asset parsing
-//! and Direct3D texture upload are handled by later resource-loading stages.
-
+//! Minecraft resource discovery and logical resource resolution.
+//! Priority: explicitly configured packs (top first), discovered packs, vanilla assets.
+use serde::Deserialize;
+use sha1::{Digest, Sha1};
 use std::{
-    collections::HashSet,
-    env,
-    fs,
-    path::{Path, PathBuf},
+    collections::{BTreeMap, HashSet},
+    env, fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+    time::SystemTime,
 };
 
 #[derive(Debug, Clone)]
 pub struct ResourcePaths {
-    /// Configuration file that users can edit to add/remove resource folders.
     pub config_file: PathBuf,
-    /// Existing resource directories, in priority order.
     pub directories: Vec<PathBuf>,
-    /// Detected Prism Launcher data directory, when present.
     pub prism_root: Option<PathBuf>,
+    pub instance_root: Option<PathBuf>,
+    pub minecraft_dir: Option<PathBuf>,
+    pub assets_root: Option<PathBuf>,
+    pub version: Option<String>,
+    pub asset_index: Option<String>,
 }
 
 fn executable_dir() -> PathBuf {
-    env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .or_else(|| env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."))
+    env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn add_if_dir(out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
-    if !path.is_dir() {
-        return;
-    }
-    let normalized = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-    if seen.insert(normalized.clone()) {
-        out.push(normalized);
-    }
+fn add_dir(out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
+    if !path.is_dir() { return; }
+    let normalized = fs::canonicalize(&path).unwrap_or(path);
+    if seen.insert(normalized.clone()) { out.push(normalized); }
 }
 
-/// Finds the standard Windows Prism Launcher data directory.
 pub fn detect_prism_root() -> Option<PathBuf> {
-    let appdata = env::var_os("APPDATA").map(PathBuf::from)?;
-    let candidates = [
-        appdata.join("PrismLauncher"),
-        appdata.join("prismlauncher"),
-    ];
+    let mut candidates = Vec::new();
+    if let Some(appdata) = env::var_os("APPDATA") {
+        let appdata = PathBuf::from(appdata);
+        candidates.push(appdata.join("PrismLauncher"));
+        candidates.push(appdata.join("prismlauncher"));
+    }
+    if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {
+        let home = PathBuf::from(home);
+        candidates.push(home.join(".local/share/PrismLauncher"));
+        candidates.push(home.join("Library/Application Support/PrismLauncher"));
+    }
     candidates.into_iter().find(|p| p.is_dir())
 }
 
-/// Loads paths from resource_paths.txt and appends automatically discovered
-/// Prism resource-pack directories. User entries have the highest priority.
+fn instance_version(instance: &Path) -> Option<String> {
+    let pack = fs::read(instance.join("mmc-pack.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&pack).ok()?;
+    if let Some(components) = value.get("components").and_then(|v| v.as_array()) {
+        for component in components {
+            if component.get("uid").and_then(|v| v.as_str()) == Some("net.minecraft") {
+                if let Some(version) = component.get("version").and_then(|v| v.as_str()) {
+                    return Some(version.to_string());
+                }
+            }
+        }
+    }
+    let cfg = fs::read_to_string(instance.join("instance.cfg")).ok()?;
+    cfg.lines().find_map(|line| line.strip_prefix("IntendedVersion=")
+        .map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+}
+
+fn asset_index_id(mc_dir: &Path, version: &str) -> Option<String> {
+    let json_path = mc_dir.join("versions").join(version).join(format!("{version}.json"));
+    let bytes = fs::read(json_path).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("assetIndex")?.get("id")?.as_str().map(str::to_string)
+}
+
 pub fn load_resource_paths() -> ResourcePaths {
     let base = executable_dir();
     let config_file = base.join("resource_paths.txt");
     let prism_root = detect_prism_root();
     let mut directories = Vec::new();
     let mut seen = HashSet::new();
-
     if let Ok(contents) = fs::read_to_string(&config_file) {
         for raw in contents.lines() {
             let line = raw.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let path = PathBuf::from(line);
-            let path = if path.is_absolute() { path } else { base.join(path) };
-            add_if_dir(&mut directories, &mut seen, path);
+            if line.is_empty() || line.starts_with('#') { continue; }
+            let p = PathBuf::from(line);
+            add_dir(&mut directories, &mut seen, if p.is_absolute() { p } else { base.join(p) });
         }
     }
 
+    let mut matching = Vec::new();
     if let Some(root) = &prism_root {
-        // Prism stores instances under instances/<instance>/.minecraft.
-        let instances = root.join("instances");
-        if let Ok(entries) = fs::read_dir(instances) {
-            let mut instance_dirs: Vec<PathBuf> = entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir())
-                .collect();
-            instance_dirs.sort();
-            for instance in instance_dirs {
-                let minecraft = instance.join(".minecraft");
-                add_if_dir(&mut directories, &mut seen, minecraft.join("resourcepacks"));
-                add_if_dir(&mut directories, &mut seen, minecraft.join("assets"));
+        if let Ok(entries) = fs::read_dir(root.join("instances")) {
+            for entry in entries.filter_map(Result::ok) {
+                let instance = entry.path();
+                if !instance.is_dir() { continue; }
+                if instance_version(&instance).as_deref() == Some("1.20.1") {
+                    matching.push(instance);
+                }
             }
         }
+    }
+    matching.sort();
+    let instance_root = matching.into_iter().next();
+    let minecraft_dir = instance_root.as_ref().map(|p| {
+        let dot = p.join(".minecraft");
+        if dot.is_dir() { dot } else { p.clone() }
+    });
+    let version = instance_root.as_ref().and_then(|p| instance_version(p));
+    let asset_index = minecraft_dir.as_ref().and_then(|p| version.as_deref().and_then(|v| asset_index_id(p, v)));
 
-        // Shared Prism asset store. Vanilla assets may be indexed/hash-based;
-        // this path is exposed for the future asset-index resolver.
-        add_if_dir(&mut directories, &mut seen, root.join("assets"));
+    if let Some(mc) = &minecraft_dir {
+        add_dir(&mut directories, &mut seen, mc.join("resourcepacks"));
+    }
+    if let Some(root) = &prism_root {
+        add_dir(&mut directories, &mut seen, root.join("assets"));
+    }
+    add_dir(&mut directories, &mut seen, base.join("resourcepacks"));
+    add_dir(&mut directories, &mut seen, base.join("assets"));
+
+    let assets_root = prism_root.as_ref().map(|p| p.join("assets"))
+        .filter(|p| p.join("indexes").is_dir())
+        .or_else(|| minecraft_dir.as_ref().map(|p| p.join("assets")).filter(|p| p.join("indexes").is_dir()));
+    ResourcePaths { config_file, directories, prism_root, instance_root, minecraft_dir, assets_root, version, asset_index }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ResourceStats {
+    pub vanilla_objects: usize,
+    pub pack_roots: usize,
+    pub zip_packs: usize,
+    pub missing_objects: usize,
+}
+
+#[derive(Debug, Clone)]
+enum PackSource { Directory(PathBuf), Zip(PathBuf) }
+
+#[derive(Debug, Deserialize)]
+struct AssetIndex { objects: BTreeMap<String, AssetObject> }
+#[derive(Debug, Deserialize)]
+struct AssetObject { hash: String, #[allow(dead_code)] size: Option<u64> }
+
+#[derive(Debug)]
+pub struct ResourceManager {
+    paths: ResourcePaths,
+    packs: Vec<PackSource>,
+    vanilla: BTreeMap<String, (PathBuf, String)>,
+    diagnostics: Vec<String>,
+    stamp: Vec<(PathBuf, Option<SystemTime>)>,
+}
+
+fn safe_logical(path: &str) -> Result<String, String> {
+    let normalized = path.replace('\\', "/");
+    let normalized = normalized.trim_start_matches('/');
+    if normalized.is_empty() || normalized.split('/').any(|p| p == ".." || p.is_empty()) {
+        return Err(format!("Invalid resource path: {path}"));
+    }
+    let p = Path::new(normalized);
+    if p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(format!("Invalid resource path: {path}"));
+    }
+    Ok(normalized.to_string())
+}
+
+fn pack_root(path: &Path) -> bool {
+    path.join("pack.mcmeta").is_file() || path.join("assets").is_dir()
+}
+
+impl ResourceManager {
+    pub fn load(paths: &ResourcePaths) -> Self {
+        let mut manager = Self {
+            paths: paths.clone(), packs: Vec::new(), vanilla: BTreeMap::new(),
+            diagnostics: Vec::new(), stamp: Vec::new(),
+        };
+        let mut seen = HashSet::new();
+        let mut roots = Vec::new();
+        for path in &paths.directories {
+            if path.is_file() && path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
+                if seen.insert(path.clone()) { manager.packs.push(PackSource::Zip(path.clone())); }
+            } else if path.is_dir() {
+                if pack_root(path) {
+                    roots.push(path.clone());
+                } else if path.file_name().and_then(|s| s.to_str()) == Some("resourcepacks") {
+                    let mut entries: Vec<_> = fs::read_dir(path).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
+                    entries.sort();
+                    for item in entries {
+                        if item.is_dir() && pack_root(&item) && seen.insert(item.clone()) { roots.push(item); }
+                        else if item.is_file() && item.extension().and_then(|s| s.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("zip"))
+                            && seen.insert(item.clone()) { manager.packs.push(PackSource::Zip(item)); }
+                    }
+                }
+            }
+        }
+        // User directory entries are kept in their declared order. The first pack wins.
+        for root in roots {
+            if seen.insert(root.clone()) { manager.packs.push(PackSource::Directory(root)); }
+        }
+
+        if let (Some(assets), Some(index_id)) = (&paths.assets_root, &paths.asset_index) {
+            let index_path = assets.join("indexes").join(format!("{index_id}.json"));
+            match fs::read(&index_path).and_then(|b| serde_json::from_slice::<AssetIndex>(&b)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))) {
+                Ok(index) => {
+                    for (logical, object) in index.objects {
+                        if object.hash.len() != 40 || !object.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                            manager.diagnostics.push(format!("Invalid SHA-1 in asset index for {logical}"));
+                            continue;
+                        }
+                        let hash = object.hash.to_ascii_lowercase();
+                        let file = assets.join("objects").join(&hash[..2]).join(&hash);
+                        if file.is_file() {
+                            manager.vanilla.insert(format!("assets/{logical}"), (file, hash));
+                        } else {
+                            manager.diagnostics.push(format!("Missing vanilla asset object: {logical} ({hash})"));
+                        }
+                    }
+                }
+                Err(e) => manager.diagnostics.push(format!("Cannot read Minecraft {index_id} asset index at {}: {e}", index_path.display())),
+            }
+        } else {
+            manager.diagnostics.push("Minecraft 1.20.1 instance or its asset index was not detected; vanilla object lookup is unavailable.".into());
+        }
+
+        let mut watched = paths.directories.clone();
+        watched.push(paths.config_file.clone());
+        if let Some(a) = &paths.assets_root { watched.push(a.join("indexes").join(format!("{}.json", paths.asset_index.as_deref().unwrap_or("missing")))); }
+        manager.stamp = watched.into_iter().map(|p| {
+            let modified = fs::metadata(&p).and_then(|m| m.modified()).ok();
+            (p, modified)
+        }).collect();
+        manager
     }
 
-    // Optional conventional folder beside the executable.
-    add_if_dir(&mut directories, &mut seen, base.join("assets").join("resourcepacks"));
-    add_if_dir(&mut directories, &mut seen, base.join("assets"));
+    pub fn stats(&self) -> ResourceStats {
+        ResourceStats {
+            vanilla_objects: self.vanilla.len(),
+            pack_roots: self.packs.iter().filter(|p| matches!(p, PackSource::Directory(_))).count(),
+            zip_packs: self.packs.iter().filter(|p| matches!(p, PackSource::Zip(_))).count(),
+            missing_objects: self.diagnostics.iter().filter(|s| s.starts_with("Missing vanilla asset")).count(),
+        }
+    }
+    pub fn diagnostics(&self) -> &[String] { &self.diagnostics }
+    pub fn paths(&self) -> &ResourcePaths { &self.paths }
 
-    ResourcePaths { config_file, directories, prism_root }
+    pub fn read(&self, logical: &str) -> Result<Vec<u8>, String> {
+        let logical = safe_logical(logical)?;
+        for pack in &self.packs {
+            match pack {
+                PackSource::Directory(root) => {
+                    let file = root.join(&logical);
+                    if file.is_file() {
+                        return fs::read(&file).map_err(|e| format!("Cannot read resource {logical} from {}: {e}", file.display()));
+                    }
+                }
+                PackSource::Zip(path) => {
+                    let file = fs::File::open(path).map_err(|e| format!("Cannot open resource pack {}: {e}", path.display()))?;
+                    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid resource pack ZIP {}: {e}", path.display()))?;
+                    let result = {
+                        match archive.by_name(&logical) {
+                            Ok(mut entry) => {
+                                let mut bytes = Vec::new();
+                                entry.read_to_end(&mut bytes).map(|_| bytes).map_err(|e| e.to_string())
+                            }
+                            Err(zip::result::ZipError::FileNotFound) => continue,
+                            Err(e) => return Err(format!("ZIP lookup failed for {logical} in {}: {e}", path.display())),
+                        }
+                    };
+                    return result.map_err(|e| format!("Cannot read {logical} from {}: {e}", path.display()));
+                }
+            }
+        }
+        let (file, expected) = self.vanilla.get(&logical)
+            .ok_or_else(|| format!("Missing resource: {logical} (not found in enabled packs or Minecraft 1.20.1 assets)"))?;
+        let bytes = fs::read(file).map_err(|e| format!("Cannot read vanilla object {} for {logical}: {e}", file.display()))?;
+        let actual = format!("{:x}", Sha1::digest(&bytes));
+        if &actual != expected {
+            return Err(format!("SHA-1 mismatch for {logical}: expected {expected}, got {actual}"));
+        }
+        Ok(bytes)
+    }
+
+    pub fn read_json(&self, logical: &str) -> Result<serde_json::Value, String> {
+        serde_json::from_slice(&self.read(logical)?).map_err(|e| format!("Invalid JSON resource {logical}: {e}"))
+    }
+    pub fn read_mcmeta(&self, logical: &str) -> Result<serde_json::Value, String> {
+        let path = if logical.ends_with(".mcmeta") { logical.to_string() } else { format!("{logical}.mcmeta") };
+        self.read_json(&path)
+    }
+    pub fn load_png(&self, logical: &str) -> Result<image::RgbaImage, String> {
+        image::load_from_memory_with_format(&self.read(logical)?, image::ImageFormat::Png)
+            .map(|img| img.to_rgba8()).map_err(|e| format!("Invalid PNG resource {logical}: {e}"))
+    }
+
+    /// Resolves blockstate -> model -> texture variable, following model parents.
+    pub fn resolve_block_texture(&self, block: &str, face: &str) -> Result<String, String> {
+        let (namespace, name) = block.split_once(':').unwrap_or(("minecraft", block));
+        let blockstate = format!("assets/{namespace}/blockstates/{name}.json");
+        let state = self.read_json(&blockstate)?;
+        let variant = state.get("variants").and_then(|v| v.as_object())
+            .and_then(|v| v.values().next());
+        let model_name = variant.and_then(|v| v.get("model")).and_then(|v| v.as_str())
+            .or_else(|| state.get("multipart").and_then(|v| v.as_array())
+                .and_then(|a| a.first()).and_then(|v| v.get("apply"))
+                .and_then(|v| if v.is_array() { v.get(0) } else { Some(v) })
+                .and_then(|v| v.get("model")).and_then(|v| v.as_str()))
+            .ok_or_else(|| format!("No model reference in {blockstate}"))?;
+        let mut model_id = model_name.to_string();
+        let mut textures = BTreeMap::<String, String>::new();
+        for _ in 0..16 {
+            let (ns, model_path) = model_id.split_once(':').unwrap_or((namespace, model_id.as_str()));
+            let model_path = if model_path.starts_with("block/") || model_path.starts_with("item/") {
+                model_path.to_string()
+            } else { format!("block/{model_path}") };
+            let model_file = format!("assets/{ns}/models/{model_path}.json");
+            let model = self.read_json(&model_file)?;
+            if let Some(map) = model.get("textures").and_then(|v| v.as_object()) {
+                for (key, value) in map {
+                    if let Some(value) = value.as_str() { textures.insert(key.clone(), value.to_string()); }
+                }
+            }
+            if let Some(parent) = model.get("parent").and_then(|v| v.as_str()) { model_id = parent.to_string(); }
+            else { break; }
+        }
+        let mut value = textures.get(face).or_else(|| textures.get("all"))
+            .or_else(|| textures.get("texture")).ok_or_else(|| format!("Texture key '{face}' not found for {block}"))?.clone();
+        for _ in 0..16 {
+            if let Some(key) = value.strip_prefix('#') {
+                value = textures.get(key).ok_or_else(|| format!("Unresolved model texture variable #{key} in {block}"))?.clone();
+            } else { break; }
+        }
+        if value.starts_with("minecraft:") || value.contains(':') {
+            let (ns, path) = value.split_once(':').unwrap();
+            let path = path.strip_prefix("textures/").unwrap_or(&path);
+            Ok(format!("assets/{ns}/textures/{path}.png"))
+        } else {
+            let path = value.strip_prefix("textures/").unwrap_or(&value);
+            Ok(format!("assets/{namespace}/textures/{path}.png"))
+        }
+    }
+
+    pub fn reload(&mut self) {
+        *self = Self::load(&self.paths.clone());
+    }
+    pub fn needs_reload(&self) -> bool {
+        self.stamp.iter().any(|(path, old)| {
+            let now = fs::metadata(path).and_then(|m| m.modified()).ok();
+            &now != old
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn discovery_does_not_panic_when_prism_is_not_installed() {
-        let paths = load_resource_paths();
-        assert!(paths.config_file.is_absolute());
+    fn rejects_parent_traversal() {
+        assert!(safe_logical("assets/minecraft/../../secret").is_err());
+        assert_eq!(safe_logical("assets/minecraft/textures/block/stone.png").unwrap(),
+            "assets/minecraft/textures/block/stone.png");
     }
-}
-
-use serde::Deserialize;
-use std::io::Read;
-
-#[derive(Deserialize)]
-struct AssetIndex { objects: std::collections::BTreeMap<String, AssetObject> }
-#[derive(Deserialize)]
-struct AssetObject { hash: String }
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ResourceStats { pub vanilla_objects: usize, pub pack_roots: usize, pub zip_packs: usize }
-
-/// Resolves logical Minecraft paths against loose packs, ZIP packs and vanilla asset objects.
-#[derive(Debug, Default)]
-pub struct ResourceManager {
-    pack_roots: Vec<PathBuf>,
-    zip_packs: Vec<PathBuf>,
-    vanilla: std::collections::BTreeMap<String, PathBuf>,
-}
-impl ResourceManager {
-    pub fn load(paths: &ResourcePaths) -> Self {
-        let mut out = Self::default();
-        let mut seen_zip = HashSet::new();
-        let mut asset_roots = Vec::new();
-        for root in &paths.directories {
-            if root.file_name().and_then(|s| s.to_str()) == Some("resourcepacks") {
-                out.pack_roots.push(root.clone());
-                if let Ok(entries) = fs::read_dir(root) {
-                    let mut entries: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
-                    entries.sort();
-                    for p in entries {
-                        if p.is_dir() { out.pack_roots.push(p); }
-                        else if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("zip")).unwrap_or(false)
-                            && seen_zip.insert(p.clone()) { out.zip_packs.push(p); }
-                    }
-                }
-            } else if root.join("indexes").is_dir() { asset_roots.push(root.clone()); }
-        }
-        asset_roots.sort(); asset_roots.dedup();
-        for assets in asset_roots {
-            let Ok(entries) = fs::read_dir(assets.join("indexes")) else { continue; };
-            for entry in entries.filter_map(Result::ok) {
-                let path = entry.path();
-                if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
-                let Ok(bytes) = fs::read(&path) else { continue; };
-                let Ok(index) = serde_json::from_slice::<AssetIndex>(&bytes) else { continue; };
-                for (logical, item) in index.objects {
-                    if item.hash.len() < 2 { continue; }
-                    let object = assets.join("objects").join(&item.hash[..2]).join(&item.hash);
-                    if object.is_file() { out.vanilla.entry(format!("assets/{logical}")).or_insert(object); }
-                }
-            }
-        }
-        out
-    }
-    pub fn stats(&self) -> ResourceStats {
-        ResourceStats { vanilla_objects: self.vanilla.len(), pack_roots: self.pack_roots.len(), zip_packs: self.zip_packs.len() }
-    }
-    /// Example logical path: assets/minecraft/textures/block/stone.png
-    pub fn read(&self, logical: &str) -> Result<Vec<u8>, String> {
-        let logical = logical.trim_start_matches('/').replace('\\', "/");
-        for root in &self.pack_roots {
-            let direct = root.join(&logical);
-            let nested = logical.strip_prefix("assets/").map(|p| root.join("assets").join(p));
-            for path in std::iter::once(direct).chain(nested) {
-                if path.is_file() { return fs::read(&path).map_err(|e| format!("{}: {e}", path.display())); }
-            }
-        }
-        for path in &self.zip_packs {
-            let Ok(file) = fs::File::open(path) else { continue; };
-            let Ok(mut archive) = zip::ZipArchive::new(file) else { continue; };
-            if let Ok(mut entry) = archive.by_name(&logical) {
-                let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                return Ok(bytes);
-            };
-        }
-        let path = self.vanilla.get(&logical).ok_or_else(|| format!("resource not found: {logical}"))?;
-        fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
-    }
-    pub fn read_json(&self, logical: &str) -> Result<serde_json::Value, String> {
-        serde_json::from_slice(&self.read(logical)?).map_err(|e| format!("{logical}: {e}"))
-    }
-    pub fn load_png(&self, logical: &str) -> Result<image::RgbaImage, String> {
-        image::load_from_memory_with_format(&self.read(logical)?, image::ImageFormat::Png)
-            .map(|img| img.to_rgba8()).map_err(|e| format!("{logical}: {e}"))
+    #[test]
+    fn sha1_matches_known_vector() {
+        let hash = format!("{:x}", Sha1::digest(b"abc"));
+        assert_eq!(hash, "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
 }
