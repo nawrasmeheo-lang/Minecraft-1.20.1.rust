@@ -152,6 +152,18 @@ fn block_model_name(id:u8)->Option<&'static str>{match id{
     7=>Some("oak_log"),8=>Some("oak_leaves"),9=>Some("coal_ore"),10=>Some("iron_ore"),11=>Some("gold_ore"),
     12=>Some("diamond_ore"),13=>Some("gravel"),14=>Some("bedrock"),15=>Some("cactus"),16=>Some("dandelion"),_=>None
 }}
+/// Model meshing is only safe when every non-air block in the chunk has a
+/// resolved blockstate. Otherwise use the complete cube mesher for the chunk;
+/// silently skipping an unknown block makes placed/saved blocks disappear.
+fn model_registry_covers_chunk(chunk:&Chunk,registry:&crate::block_assets::BlockModelRegistry)->bool{
+    let mut checked=HashSet::new();
+    for &id in &chunk.blocks {
+        if id==0 || !checked.insert(id) { continue; }
+        let Some(name)=block_model_name(id) else { return false; };
+        if !registry.blocks.contains_key(name) { return false; }
+    }
+    true
+}
 fn model_mesh(chunk:&Chunk,cx:i32,cz:i32,neighbors:&HashMap<(i32,i32),Chunk>,registry:&crate::block_assets::BlockModelRegistry)->Vec<Vertex>{
     let mut out=Vec::new();
     let mut paths:Vec<_>=registry.texture_paths.iter().cloned().collect();paths.sort();paths.dedup();
@@ -221,7 +233,7 @@ impl World {
         }).expect("chunk worker");
         let (mesh_tx,mesh_jobs)=mpsc::channel::<MeshJob>();let (mesh_done,mesh_rx)=mpsc::channel();
         thread::Builder::new().name("chunk-mesher".into()).spawn(move||while let Ok(job)=mesh_jobs.recv(){
-            let mesh=job.models.as_ref().map_or_else(||greedy_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors),|models|model_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors,models));
+            let mesh=job.models.as_ref().filter(|models|model_registry_covers_chunk(&job.chunk,models)).map_or_else(||greedy_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors),|models|model_mesh(&job.chunk,job.key.0,job.key.1,&job.neighbors,models));
             if mesh_done.send((job.key,job.revision,mesh)).is_err(){break;}
         }).expect("mesh worker");
         Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,mesh_tx,mesh_rx,mesh_pending:HashSet::new(),mesh_revision:HashMap::new(),chunk_meshes:HashMap::new(),models:None,view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
@@ -307,6 +319,28 @@ impl World {
     }
 }
 
+
+#[cfg(test)]
+mod model_coverage_tests {
+    use super::*;
+    #[test]
+    fn missing_block_model_uses_safe_cube_fallback() {
+        let mut chunk=Chunk::empty(Biome::Plains);
+        chunk.blocks[index(0,10,0)]=Block::Stone as u8;
+        chunk.blocks[index(1,10,0)]=200;
+        let mut registry=crate::block_assets::BlockModelRegistry::default();
+        registry.blocks.insert("stone".into(),Vec::new());
+        assert!(!model_registry_covers_chunk(&chunk,&registry));
+    }
+    #[test]
+    fn fully_registered_chunk_can_use_model_mesher() {
+        let mut chunk=Chunk::empty(Biome::Plains);
+        chunk.blocks[index(0,10,0)]=Block::Stone as u8;
+        let mut registry=crate::block_assets::BlockModelRegistry::default();
+        registry.blocks.insert("stone".into(),Vec::new());
+        assert!(model_registry_covers_chunk(&chunk,&registry));
+    }
+}
 
 #[cfg(test)]
 mod tests {
