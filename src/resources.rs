@@ -110,3 +110,91 @@ mod tests {
         assert!(paths.config_file.is_absolute());
     }
 }
+
+use serde::Deserialize;
+use std::io::Read;
+
+#[derive(Deserialize)]
+struct AssetIndex { objects: std::collections::BTreeMap<String, AssetObject> }
+#[derive(Deserialize)]
+struct AssetObject { hash: String }
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ResourceStats { pub vanilla_objects: usize, pub pack_roots: usize, pub zip_packs: usize }
+
+/// Resolves logical Minecraft paths against loose packs, ZIP packs and vanilla asset objects.
+#[derive(Debug, Default)]
+pub struct ResourceManager {
+    pack_roots: Vec<PathBuf>,
+    zip_packs: Vec<PathBuf>,
+    vanilla: std::collections::BTreeMap<String, PathBuf>,
+}
+impl ResourceManager {
+    pub fn load(paths: &ResourcePaths) -> Self {
+        let mut out = Self::default();
+        let mut seen_zip = HashSet::new();
+        let mut asset_roots = Vec::new();
+        for root in &paths.directories {
+            if root.file_name().and_then(|s| s.to_str()) == Some("resourcepacks") {
+                out.pack_roots.push(root.clone());
+                if let Ok(entries) = fs::read_dir(root) {
+                    let mut entries: Vec<_> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+                    entries.sort();
+                    for p in entries {
+                        if p.is_dir() { out.pack_roots.push(p); }
+                        else if p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("zip")).unwrap_or(false)
+                            && seen_zip.insert(p.clone()) { out.zip_packs.push(p); }
+                    }
+                }
+            } else if root.join("indexes").is_dir() { asset_roots.push(root.clone()); }
+        }
+        asset_roots.sort(); asset_roots.dedup();
+        for assets in asset_roots {
+            let Ok(entries) = fs::read_dir(assets.join("indexes")) else { continue; };
+            for entry in entries.filter_map(Result::ok) {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
+                let Ok(bytes) = fs::read(&path) else { continue; };
+                let Ok(index) = serde_json::from_slice::<AssetIndex>(&bytes) else { continue; };
+                for (logical, item) in index.objects {
+                    if item.hash.len() < 2 { continue; }
+                    let object = assets.join("objects").join(&item.hash[..2]).join(&item.hash);
+                    if object.is_file() { out.vanilla.entry(format!("assets/{logical}")).or_insert(object); }
+                }
+            }
+        }
+        out
+    }
+    pub fn stats(&self) -> ResourceStats {
+        ResourceStats { vanilla_objects: self.vanilla.len(), pack_roots: self.pack_roots.len(), zip_packs: self.zip_packs.len() }
+    }
+    /// Example logical path: assets/minecraft/textures/block/stone.png
+    pub fn read(&self, logical: &str) -> Result<Vec<u8>, String> {
+        let logical = logical.trim_start_matches('/').replace('\\', "/");
+        for root in &self.pack_roots {
+            let direct = root.join(&logical);
+            let nested = logical.strip_prefix("assets/").map(|p| root.join("assets").join(p));
+            for path in std::iter::once(direct).chain(nested) {
+                if path.is_file() { return fs::read(&path).map_err(|e| format!("{}: {e}", path.display())); }
+            }
+        }
+        for path in &self.zip_packs {
+            let Ok(file) = fs::File::open(path) else { continue; };
+            let Ok(mut archive) = zip::ZipArchive::new(file) else { continue; };
+            if let Ok(mut entry) = archive.by_name(&logical) {
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                return Ok(bytes);
+            }
+        }
+        let path = self.vanilla.get(&logical).ok_or_else(|| format!("resource not found: {logical}"))?;
+        fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+    pub fn read_json(&self, logical: &str) -> Result<serde_json::Value, String> {
+        serde_json::from_slice(&self.read(logical)?).map_err(|e| format!("{logical}: {e}"))
+    }
+    pub fn load_png(&self, logical: &str) -> Result<image::RgbaImage, String> {
+        image::load_from_memory_with_format(&self.read(logical)?, image::ImageFormat::Png)
+            .map(|img| img.to_rgba8()).map_err(|e| format!("{logical}: {e}"))
+    }
+}

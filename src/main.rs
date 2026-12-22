@@ -190,6 +190,11 @@ fn main()->Result<()> {
     for path in &resource_paths.directories {
         eprintln!("Resource folder: {}", path.display());
     }
+    let resource_manager = resources::ResourceManager::load(&resource_paths);
+    let stats = resource_manager.stats();
+    eprintln!("Resource manager: {} vanilla assets, {} resource-pack roots, {} ZIP packs",
+        stats.vanilla_objects, stats.pack_roots, stats.zip_packs);
+    let _resource_manager = resource_manager;
 
     let event_loop=EventLoop::new().expect("event loop");
     let window=WindowBuilder::new().with_title("Rust Voxel Engine - DX11 | WASD + Mouse | Chunks: 6")
