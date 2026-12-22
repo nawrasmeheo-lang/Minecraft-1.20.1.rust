@@ -1,5 +1,5 @@
 //! Runtime 16x16 block texture atlas. PNG files are discovered by filename.
-use image::{imageops::FilterType, GenericImageView, RgbaImage};
+use image::{imageops::FilterType, RgbaImage};
 use std::{collections::BTreeMap, fs, path::Path};
 
 pub const TILE: u32 = 16;
@@ -54,9 +54,9 @@ impl TextureAtlas {
         let mut tiles = BTreeMap::new();
         for (i, name) in names.iter().enumerate() {
             let logical = format!("assets/{name}");
-            let tile = resources.load_png(&logical)
-                .or_else(|_| resources.load_png(&logical.replace("grass_block_side.png", "grass_block_top.png")))?
-                .resize_exact(TILE, TILE, FilterType::Nearest).to_rgba8();
+            let source = resources.load_png(&logical)
+                .or_else(|_| resources.load_png(&logical.replace("grass_block_side.png", "grass_block_top.png")))?;
+            let tile = image::imageops::resize(&source, TILE, TILE, FilterType::Nearest);
             let x = i as u32 * TILE;
             image::imageops::replace(&mut atlas_image, &tile, x as i64, 0);
             let w = atlas_image.width() as f32;
