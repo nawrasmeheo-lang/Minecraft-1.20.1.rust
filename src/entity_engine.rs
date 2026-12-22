@@ -1,0 +1,138 @@
+//! Resource-backed entity definitions, skeletal animation, AI, combat and spawning.
+//! Vanilla entity textures are loaded from the active Minecraft resource stack. Vanilla
+//! entity geometry is normally baked in Minecraft's Java code, so JSON/MIMODEL geometry
+//! is used when supplied by a resource pack; no pretend vanilla geometry is generated.
+use glam::Vec3;
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntityKind { Zombie, Skeleton, Creeper, Spider, Cow, Pig, Sheep, Chicken }
+impl EntityKind {
+    pub const ALL:[Self;8]=[Self::Zombie,Self::Skeleton,Self::Creeper,Self::Spider,Self::Cow,Self::Pig,Self::Sheep,Self::Chicken];
+    pub fn id(self)->&'static str { match self {Self::Zombie=>"zombie",Self::Skeleton=>"skeleton",Self::Creeper=>"creeper",Self::Spider=>"spider",Self::Cow=>"cow",Self::Pig=>"pig",Self::Sheep=>"sheep",Self::Chicken=>"chicken"} }
+    pub fn hostile(self)->bool { matches!(self,Self::Zombie|Self::Skeleton|Self::Creeper|Self::Spider) }
+    fn stats(self)->(f32,f32,f32) { match self {Self::Zombie=>(20.0,0.23,3.0),Self::Skeleton=>(20.0,0.25,3.0),Self::Creeper=>(20.0,0.25,18.0),Self::Spider=>(16.0,0.30,2.0),Self::Cow=>(10.0,0.20,0.0),Self::Pig=>(10.0,0.25,0.0),Self::Sheep=>(8.0,0.23,0.0),Self::Chicken=>(4.0,0.22,0.0)} }
+}
+#[derive(Clone, Debug)]
+pub struct Bone { pub name:String, pub parent:Option<usize>, pub pivot:Vec3, pub rotation:Vec3 }
+#[derive(Clone, Debug, Default)]
+pub struct EntityModel { pub source:String, pub texture:String, pub bones:Vec<Bone>, pub geometry:Vec<[Vec3;3]>, pub animations:HashMap<String,Vec<AnimationKey>> }
+#[derive(Clone, Copy, Debug)]
+pub struct AnimationKey { pub time:f32, pub rotation:Vec3 }
+pub trait MimodelAdapter { fn decode(&self, bytes:&[u8])->Result<EntityModel,String>; }
+
+fn vec3(v:Option<&Value>, default:Vec3)->Vec3 {
+    let Some(a)=v.and_then(Value::as_array) else{return default;};
+    if a.len()<3{return default;} Vec3::new(a[0].as_f64().unwrap_or(0.0) as f32,a[1].as_f64().unwrap_or(0.0) as f32,a[2].as_f64().unwrap_or(0.0) as f32)
+}
+fn parse_json_model(id:&str, value:&Value)->EntityModel {
+    let mut model=EntityModel{source:id.into(),..EntityModel::default()};
+    if let Some(texture)=value.get("textures").and_then(|v|v.get("default")).and_then(Value::as_str){model.texture=texture.to_string();}
+    if let Some(bones)=value.get("bones").and_then(Value::as_array) {
+        for b in bones { let name=b.get("name").and_then(Value::as_str).unwrap_or("bone").to_string();
+            let parent=b.get("parent").and_then(Value::as_str).and_then(|p|model.bones.iter().position(|x|x.name==p));
+            model.bones.push(Bone{name,parent,pivot:vec3(b.get("pivot"),Vec3::ZERO),rotation:vec3(b.get("rotation"),Vec3::ZERO)});
+        }
+    }
+    if let Some(elements)=value.get("elements").and_then(Value::as_array) {
+        for e in elements {let from=vec3(e.get("from"),Vec3::ZERO)/16.0;let to=vec3(e.get("to"),Vec3::ONE*16.0)/16.0;
+            let a=Vec3::new(from.x,from.y,from.z);let b=Vec3::new(to.x,from.y,from.z);let c=Vec3::new(to.x,to.y,to.z);let d=Vec3::new(from.x,to.y,to.z);
+            model.geometry.extend([[a,b,c],[a,c,d],[b,Vec3::new(to.x,from.y,to.z),c]]);
+        }
+    }
+    model
+}
+#[derive(Clone, Debug)]
+pub struct EntityDefinition { pub kind:EntityKind, pub model:EntityModel, pub texture_bytes:Option<Vec<u8>>, pub model_loaded:bool }
+impl EntityDefinition {
+    fn load(kind:EntityKind, resources:&crate::resources::ResourceManager, adapter:Option<&dyn MimodelAdapter>)->Self {
+        let id=kind.id(); let mut model=EntityModel::default(); let mut model_loaded=false;
+        let candidates=[format!("assets/minecraft/models/entity/{id}.json"),format!("assets/minecraft/entity/{id}.json"),format!("assets/minecraft/models/entity/{id}/model.json")];
+        for path in candidates {if let Ok(v)=resources.read_json(&path){model=parse_json_model(&path,&v);model_loaded=true;break;}}
+        if let Some(adapter)=adapter {
+            for path in [format!("assets/minecraft/models/entity/{id}.mimodel"),format!("assets/minecraft/entity/{id}.mimodel")] {
+                if let Ok(bytes)=resources.read(&path) {if let Ok(decoded)=adapter.decode(&bytes){model=decoded;model.source=path;model_loaded=true;break;}}
+            }
+        }
+        let texture_candidates=match kind {
+            EntityKind::Zombie=>vec!["textures/entity/zombie/zombie.png"],
+            EntityKind::Skeleton=>vec!["textures/entity/skeleton/skeleton.png"],
+            EntityKind::Creeper=>vec!["textures/entity/creeper/creeper.png"],
+            EntityKind::Spider=>vec!["textures/entity/spider/spider.png"],
+            EntityKind::Cow=>vec!["textures/entity/cow/cow.png"],
+            EntityKind::Pig=>vec!["textures/entity/pig/pig.png"],
+            EntityKind::Sheep=>vec!["textures/entity/sheep/sheep.png"],
+            EntityKind::Chicken=>vec!["textures/entity/chicken.png"],
+        };
+        let texture_candidates:Vec<String>=texture_candidates.into_iter().map(|p|format!("assets/minecraft/{p}")).collect();
+        let mut texture_bytes=None;
+        for path in texture_candidates {if let Ok(bytes)=resources.read(&path){model.texture=path.clone();texture_bytes=Some(bytes);break;}}
+        if model.texture.is_empty(){model.texture=texture_candidates_for(id);}
+        if let Ok(anim)=resources.read_json(&format!("assets/minecraft/animations/entity/{id}.json")) {
+            if let Some(map)=anim.get("animations").and_then(Value::as_object){for (name,seq) in map {
+                let mut keys=Vec::new();if let Some(frames)=seq.as_array(){for (i,f) in frames.iter().enumerate(){keys.push(AnimationKey{time:f.get("time").and_then(Value::as_f64).unwrap_or(i as f64) as f32,rotation:vec3(f.get("rotation"),Vec3::ZERO)});}}
+                model.animations.insert(name.clone(),keys);
+            }}
+        }
+        Self{kind,model,texture_bytes,model_loaded}
+    }
+}
+fn texture_candidates_for(id:&str)->String {format!("assets/minecraft/textures/entity/{id}.png")}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AiState { Idle, Wander, Chase, Attack, Flee, Dead }
+#[derive(Clone, Debug)]
+pub struct Entity {
+    pub id:u64, pub kind:EntityKind, pub position:Vec3, pub velocity:Vec3, pub yaw:f32,
+    pub health:f32, pub max_health:f32, pub state:AiState, pub target:Option<Vec3>,
+    pub age:f32, pub attack_cooldown:f32, pub fall_distance:f32, pub animation_time:f32,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntityEvents { pub spawned:u32, pub killed:u32, pub player_damage:f32 }
+pub struct EntityEngine { pub definitions:HashMap<EntityKind,EntityDefinition>, pub entities:Vec<Entity>, next_id:u64, spawn_clock:f32, pub max_entities:usize }
+impl EntityEngine {
+    pub fn load(resources:&crate::resources::ResourceManager)->Self {Self::load_with_adapter(resources,None)}
+    pub fn load_with_adapter(resources:&crate::resources::ResourceManager,adapter:Option<&dyn MimodelAdapter>)->Self {
+        let definitions=EntityKind::ALL.into_iter().map(|k|(k,EntityDefinition::load(k,resources,adapter))).collect();
+        Self{definitions,entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:48}
+    }
+    pub fn spawn(&mut self,kind:EntityKind,position:Vec3)->u64 {
+        let (health,_,_)=kind.stats();let id=self.next_id;self.next_id+=1;
+        self.entities.push(Entity{id,kind,position,velocity:Vec3::ZERO,yaw:0.0,health,max_health:health,state:AiState::Idle,target:None,age:0.0,attack_cooldown:0.0,fall_distance:0.0,animation_time:0.0});id
+    }
+    pub fn damage(&mut self,id:u64,amount:f32)->bool {
+        if let Some(e)=self.entities.iter_mut().find(|e|e.id==id && e.state!=AiState::Dead){e.health=(e.health-amount.max(0.0)).max(0.0);if e.health==0.0{e.state=AiState::Dead;return true;}}false
+    }
+    pub fn tick(&mut self,world:&crate::world::World,player:Vec3,day_time:u64,dt:f32)->EntityEvents {
+        let dt=dt.clamp(0.0,0.05);let mut events=EntityEvents::default();self.spawn_clock+=dt;
+        if self.spawn_clock>=2.0 && self.entities.len()<self.max_entities {
+            self.spawn_clock=0.0;let night=day_time%24000>=13000 && day_time%24000<23000;
+            let mut spawned=0;
+            for n in 0..8 {if self.entities.len()>=self.max_entities{break;}
+                let x=player.x+((n as f32*2.399).cos()*18.0);let z=player.z+((n as f32*2.399).sin()*18.0);
+                let ix=x.floor() as i32;let iz=z.floor() as i32;let mut y=world::WORLD_H-2;
+                while y>1 && world.block_at(ix,y,iz)==0 {y-=1;} if y<=1{continue;}
+                let ground=world.block_at(ix,y,iz);let above=world.block_at(ix,y+1,iz);if above!=0{continue;}
+                let kind=if night {match n%4{0=>EntityKind::Zombie,1=>EntityKind::Skeleton,2=>EntityKind::Creeper,_=>EntityKind::Spider}}
+                    else if ground==crate::world::Block::Sand as u8 {if n%3==0{EntityKind::Pig}else{EntityKind::Chicken}}
+                    else {match n%4{0=>EntityKind::Cow,1=>EntityKind::Pig,2=>EntityKind::Sheep,_=>EntityKind::Chicken}};
+                self.spawn(kind,Vec3::new(x,y as f32+1.02,z));spawned+=1;
+            }events.spawned=spawned;
+        }
+        for e in &mut self.entities {if e.state==AiState::Dead{continue;}e.age+=dt;e.animation_time+=dt;e.attack_cooldown=(e.attack_cooldown-dt).max(0.0);
+            let delta=player-e.position;let dist=delta.length();let (max_health,speed,damage)=e.kind.stats();let _=max_health;
+            if e.kind.hostile() {if dist<16.0{e.target=Some(player);e.state=if dist<1.65{AiState::Attack}else{AiState::Chase};}else if e.state==AiState::Chase{e.target=None;e.state=AiState::Wander;}}
+            else if dist<5.0 {e.state=AiState::Flee;e.target=Some(e.position-delta.normalize_or_zero()*8.0);}
+            else if e.age>3.0 && (e.age as u32)%7==0 {e.state=AiState::Wander;e.target=Some(e.position+Vec3::new((e.id as f32).sin()*4.0,0.0,(e.id as f32).cos()*4.0));}
+            if e.state==AiState::Attack {if e.attack_cooldown<=0.0 && dist<1.8{events.player_damage+=damage;e.attack_cooldown=if e.kind==EntityKind::Creeper{2.0}else{1.2};if e.kind==EntityKind::Creeper{e.health=0.0;e.state=AiState::Dead;events.killed+=1;}}continue;}
+            if let Some(target)=e.target {let d=target-e.position;let horizontal=Vec3::new(d.x,0.0,d.z);if horizontal.length()>0.8{let dir=horizontal.normalize();e.velocity.x=dir.x*speed;e.velocity.z=dir.z*speed;e.yaw=dir.x.atan2(dir.z);}else{e.target=None;}}
+            else {e.velocity.x*=0.8;e.velocity.z*=0.8;}
+            let x=(e.position.x+e.velocity.x*dt).floor() as i32;let z=(e.position.z+e.velocity.z*dt).floor() as i32;
+            let bx=world.block_at(x,e.position.y.floor() as i32,z);if bx==0{e.velocity.y-=24.0*dt;}else{e.velocity.y=e.velocity.y.max(0.0);}
+            e.position+=e.velocity*dt;e.position.y=e.position.y.max(1.0);
+            if e.kind.hostile() && dist<2.0 && e.attack_cooldown<=0.0{e.state=AiState::Attack;}
+        }
+        self.entities.retain(|e|e.state!=AiState::Dead || e.age<e.age+0.001);
+        events
+    }
+}
