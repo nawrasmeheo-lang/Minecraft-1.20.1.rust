@@ -439,8 +439,10 @@ mod tests {
         let object = assets.join("objects").join(&hash[..2]).join(&hash);
         fs::create_dir_all(object.parent().unwrap()).unwrap();
         fs::write(&object, bytes).unwrap();
-        fs::write(assets.join("indexes/5.json"),
-            format!(r#"{{"objects":{{"minecraft/test.txt":{{"hash":"{hash}","size":{}}}}}}}"#, bytes.len())).unwrap();
+        let index = serde_json::json!({
+            "objects": { "minecraft/test.txt": { "hash": hash, "size": bytes.len() } }
+        });
+        fs::write(assets.join("indexes/5.json"), serde_json::to_vec(&index).unwrap()).unwrap();
         let mut paths = test_paths(Vec::new());
         paths.assets_root = Some(assets);
         paths.asset_index = Some("5".into());
