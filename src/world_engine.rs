@@ -226,7 +226,8 @@ impl World {
         }).expect("mesh worker");
         Self{chunks:HashMap::new(),pending:HashSet::new(),tx:job_tx,rx:done_rx,mesh_tx,mesh_rx,mesh_pending:HashSet::new(),mesh_revision:HashMap::new(),chunk_meshes:HashMap::new(),models:None,view_distance:view_distance.clamp(2,6),vertices:Vec::new(),seed,save_dir:None,dirty:HashSet::new(),queue:VecDeque::new()}
     }
-    pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}\n    pub fn set_block_models(&mut self,models:crate::block_assets::BlockModelRegistry){self.models=Some(Arc::new(models));self.rebuild();}
+    pub fn set_save_dir<P:AsRef<Path>>(&mut self,p:P){self.save_dir=Some(p.as_ref().to_path_buf());}
+    pub fn set_block_models(&mut self,models:crate::block_assets::BlockModelRegistry){self.models=Some(Arc::new(models));self.rebuild();}
     pub fn loaded_chunks(&self)->usize{self.chunks.len()}
     pub fn mesh_chunks(&self)->impl Iterator<Item=((i32,i32),&[Vertex])>{self.chunk_meshes.iter().map(|(k,v)|(*k,v.as_slice()))}
     pub fn block_at(&self,x:i32,y:i32,z:i32)->u8{
