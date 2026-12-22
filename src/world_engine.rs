@@ -160,7 +160,7 @@ fn model_registry_covers_chunk(chunk:&Chunk,registry:&crate::block_assets::Block
     for &id in &chunk.blocks {
         if id==0 || !checked.insert(id) { continue; }
         let Some(name)=block_model_name(id) else { return false; };
-        if !registry.blocks.contains_key(name) { return false; }
+        if !registry.blocks.get(name).is_some_and(|parts| !parts.is_empty()) { return false; }
     }
     true
 }
