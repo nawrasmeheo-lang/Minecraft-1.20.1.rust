@@ -28,13 +28,14 @@ use winit::{
 
 const VS: &[u8] = br#"
 cbuffer Camera : register(b0) { float4x4 mvp; };
-struct In { float3 pos : POSITION; float3 color : COLOR; };
-struct Out { float4 pos : SV_POSITION; float3 color : COLOR; };
-Out main(In v) { Out o; o.pos=mul(mvp,float4(v.pos,1)); o.color=v.color; return o; }
+struct In { float3 pos : POSITION; float3 color : COLOR; float2 uv : TEXCOORD0; };
+struct Out { float4 pos : SV_POSITION; float3 color : COLOR; float2 uv : TEXCOORD0; };
+Out main(In v) { Out o; o.pos=mul(mvp,float4(v.pos,1)); o.color=v.color; o.uv=v.uv; return o; }
 "#;
 const PS: &[u8] = br#"
-struct In { float4 pos : SV_POSITION; float3 color : COLOR; };
-float4 main(In i) : SV_TARGET { return float4(i.color,1); }
+Texture2D atlas : register(t0); SamplerState atlas_sampler : register(s0);
+struct In { float4 pos : SV_POSITION; float3 color : COLOR; float2 uv : TEXCOORD0; };
+float4 main(In i) : SV_TARGET { return atlas.Sample(atlas_sampler, i.uv) * float4(i.color,1); }
 "#;
 
 #[repr(C)]
@@ -65,7 +66,7 @@ struct Renderer {
     device: ID3D11Device, context: ID3D11DeviceContext, swap: IDXGISwapChain,
     rtv: Option<ID3D11RenderTargetView>, depth: Option<ID3D11DepthStencilView>,
     _depth_tex: Option<ID3D11Texture2D>, vs: ID3D11VertexShader, ps: ID3D11PixelShader,
-    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffer: Option<ID3D11Buffer>, world_vertices:u32, width:u32, height:u32,
+    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffer: Option<ID3D11Buffer>, world_vertices:u32, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, width:u32, height:u32,
 }
 impl Renderer {
     unsafe fn new(hwnd:HWND,w:u32,h:u32)->Result<Self> {
@@ -90,17 +91,34 @@ impl Renderer {
         let elements=[
             D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"POSITION\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:0,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
             D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"COLOR\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:12,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
+            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"TEXCOORD\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32_FLOAT,InputSlot:0,AlignedByteOffset:24,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
         ];
         let mut input_layout=None;device.CreateInputLayout(&elements,vs_bytes,Some(&mut input_layout))?;
         let mut ps=None; let ps_bytes=std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8,ps_blob.GetBufferSize());
         device.CreatePixelShader(ps_bytes,None,Some(&mut ps))?;
+        let atlas = crate::texture::TextureAtlas::from_resources(&resource_manager)
+            .map_err(|e| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), format!("Texture atlas: {e}")))?;
+        let atlas_desc = D3D11_TEXTURE2D_DESC { Width: atlas.image.width(), Height: atlas.image.height(), MipLevels: 1, ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC{Count:1,Quality:0}, Usage:D3D11_USAGE_DEFAULT,
+            BindFlags:D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags:0, MiscFlags:0 };
+        let atlas_data = D3D11_SUBRESOURCE_DATA { pSysMem: atlas.image.as_raw().as_ptr() as *const c_void,
+            SysMemPitch: atlas.image.width()*4, SysMemSlicePitch:0 };
+        let mut atlas_texture = None;
+        device.CreateTexture2D(&atlas_desc, Some(&atlas_data), Some(&mut atlas_texture))?;
+        let mut atlas_view = None;
+        device.CreateShaderResourceView(&atlas_texture.unwrap(), None, Some(&mut atlas_view))?;
+        let sampler_desc = D3D11_SAMPLER_DESC { Filter:D3D11_FILTER_MIN_MAG_MIP_POINT, AddressU:D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV:D3D11_TEXTURE_ADDRESS_CLAMP, AddressW:D3D11_TEXTURE_ADDRESS_CLAMP, MipLODBias:0.0,
+            MaxAnisotropy:1, ComparisonFunc:D3D11_COMPARISON_NEVER, BorderColor:[0.0;4], MinLOD:0.0, MaxLOD:f32::MAX };
+        let mut atlas_sampler = None;
+        device.CreateSamplerState(&sampler_desc, Some(&mut atlas_sampler))?;
         let cb_desc=D3D11_BUFFER_DESC{ByteWidth:64,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_CONSTANT_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
         let mut constants=None; device.CreateBuffer(&cb_desc,None,Some(&mut constants))?;
         let mut rtv=rtv.unwrap(); let mut depth=depth.unwrap();
         context.OMSetRenderTargets(Some(&[Some(rtv.clone())]),Some(&depth));
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         context.RSSetViewports(Some(&[vp]));
-        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffer:None,world_vertices:0,width:w,height:h})
+        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffer:None,world_vertices:0,atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),width:w,height:h})
     }
     unsafe fn resize(&mut self,w:u32,h:u32)->Result<()> {
         if w==0||h==0{return Ok(())}
@@ -155,6 +173,8 @@ impl Renderer {
         self.context.VSSetShader(Some(&self.vs),None);self.context.PSSetShader(Some(&self.ps),None);
         self.context.VSSetConstantBuffers(0,Some(&[Some(self.constants.clone())]));
         self.context.IASetInputLayout(Some(&self.input_layout));
+        self.context.PSSetShaderResources(0,Some(&[Some(self.atlas_view.clone())]));
+        self.context.PSSetSamplers(0,Some(&[Some(self.atlas_sampler.clone())]));
         self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         if let Some(buffer)=&self.world_buffer {
             let buffers=[Some(buffer.clone())];let stride=[std::mem::size_of::<Vertex>() as u32];let offset=[0u32];

@@ -112,7 +112,12 @@ impl World {
                 let visible=if id==Block::Water as u8 {neighbour==0} else {!solid(neighbour)};
                 if !visible {continue;}
                 let c=color(id,side);
-                for i in [0usize,1,2,0,2,3] { let p=corners[i]; self.vertices.push(Vertex{position:[(cx*16+x+p[0]) as f32,(y+p[1]) as f32,(cz*16+z+p[2]) as f32],color:c,uv:[if i==0||i==3{0.0}else{1.0},if i<2{1.0}else{0.0}]}); }
+                let atlas = crate::texture::block_uv_for(id, side);
+                for i in [0usize,1,2,0,2,3] {
+                    let p=corners[i];
+                    let local=[if i==0||i==3{0.0}else{1.0},if i<2{1.0}else{0.0}];
+                    self.vertices.push(Vertex{position:[(cx*16+x+p[0]) as f32,(y+p[1]) as f32,(cz*16+z+p[2]) as f32],color:c,uv:[atlas.min[0]+(atlas.max[0]-atlas.min[0])*local[0],atlas.min[1]+(atlas.max[1]-atlas.min[1])*local[1]]});
+                }
             }
         }}}}
     }

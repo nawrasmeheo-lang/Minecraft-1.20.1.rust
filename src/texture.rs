@@ -40,3 +40,48 @@ impl TextureAtlas {
     }
     pub fn uv(&self,name:&str)->Option<UvRect>{self.tiles.get(&name.to_ascii_lowercase()).copied()}
 }
+
+impl TextureAtlas {
+    /// Builds the initial terrain atlas from vanilla Minecraft logical resource paths.
+    pub fn from_resources(resources: &crate::resources::ResourceManager) -> Result<Self, String> {
+        let names = [
+            "minecraft/textures/block/grass_block_top.png",
+            "minecraft/textures/block/grass_block_side.png",
+            "minecraft/textures/block/dirt.png",
+            "minecraft/textures/block/stone.png",
+        ];
+        let mut atlas_image = RgbaImage::new(TILE * 4, TILE);
+        let mut tiles = BTreeMap::new();
+        for (i, name) in names.iter().enumerate() {
+            let logical = format!("assets/{name}");
+            let tile = resources.load_png(&logical)
+                .or_else(|_| resources.load_png(&logical.replace("grass_block_side.png", "grass_block_top.png")))?
+                .resize_exact(TILE, TILE, FilterType::Nearest).to_rgba8();
+            let x = i as u32 * TILE;
+            image::imageops::replace(&mut atlas_image, &tile, x as i64, 0);
+            let w = atlas_image.width() as f32;
+            tiles.insert(name.to_string(), UvRect {
+                min: [(x as f32 + 0.5) / w, 0.5 / TILE as f32],
+                max: [(x as f32 + 15.5) / w, 15.5 / TILE as f32],
+            });
+        }
+        Ok(Self { image: atlas_image, tiles, columns: 4, rows: 1 })
+    }
+    pub fn block_uv(&self, block: u8, side: usize) -> UvRect {
+        let key = match block {
+            1 if side == 2 => "minecraft/textures/block/grass_block_top.png",
+            1 => "minecraft/textures/block/grass_block_side.png",
+            2 => "minecraft/textures/block/dirt.png",
+            _ => "minecraft/textures/block/stone.png",
+        };
+        self.tiles.get(key).copied().unwrap_or(UvRect { min: [0.0, 0.0], max: [1.0, 1.0] })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct BlockUv { pub min: [f32; 2], pub max: [f32; 2] }
+pub fn block_uv_for(block: u8, side: usize) -> BlockUv {
+    let tile = match block { 1 if side == 2 => 0.0, 1 => 1.0, 2 => 2.0, _ => 3.0 };
+    BlockUv { min: [(tile * 16.0 + 0.5) / 64.0, 0.5 / 16.0],
+              max: [(tile * 16.0 + 15.5) / 64.0, 15.5 / 16.0] }
+}
