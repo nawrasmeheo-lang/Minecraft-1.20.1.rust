@@ -121,6 +121,21 @@ fn parse_apply(resources:&crate::resources::ResourceManager,apply:&Value,default
         out.push(part);textures.extend(used);
     }Ok(())
 }
+fn condition_matches(condition:&Value, properties:&BTreeMap<String,String>)->bool {
+    let Some(map)=condition.as_object() else { return true; };
+    map.iter().all(|(key, expected)| {
+        let Some(actual)=properties.get(key) else { return false; };
+        let matches_one=|value:&Value| value.as_str().is_some_and(|choices| choices.split('|').any(|choice| choice==actual));
+        if let Some(values)=expected.as_array() { values.iter().any(matches_one) } else { matches_one(expected) }
+    })
+}
+fn variant_matches(key:&str, properties:&BTreeMap<String,String>)->bool {
+    if key.is_empty() { return properties.is_empty(); }
+    key.split(',').all(|part| {
+        let Some((name, expected))=part.split_once('=') else { return false; };
+        properties.get(name).is_some_and(|actual| expected.split('|').any(|choice| choice==actual))
+    })
+}
 impl BlockModelRegistry {
     /// Loads selected block definitions through the active pack stack and vanilla 1.20.1 assets.
     pub fn load(resources:&crate::resources::ResourceManager,blocks:&[&str])->Self{
@@ -148,15 +163,25 @@ impl BlockModelRegistry {
         }
         registry
     }
-    /// Resolve a concrete blockstate variant key such as "facing=north,half=bottom".
+    /// Resolve variants and multipart parts for a concrete set of block properties.
     pub fn load_variant(resources:&crate::resources::ResourceManager,block:&str,variant_key:&str)->Result<Vec<ModelPart>,String>{
         let (ns,path)=resource_id(block,"minecraft");
         let state=resources.read_json(&format!("assets/{ns}/blockstates/{path}.json"))?;
         let variants=state.get("variants").and_then(Value::as_object).ok_or_else(||format!("{block} has no variants"))?;
-        let apply=variants.get(variant_key).or_else(||variants.get("")).ok_or_else(||format!("No variant {variant_key} for {block}"))?;
-        let mut out=Vec::new();let mut textures=HashSet::new();parse_apply(resources,apply,&ns,&mut out,&mut textures)?;Ok(out)
+        let properties:BTreeMap<String,String>=variant_key.split(',').filter_map(|part|part.split_once('=').map(|(k,v)|(k.to_string(),v.to_string()))).collect();
+        let apply=variants.iter().filter(|(key,_)|variant_matches(key,&properties)).max_by_key(|(key,_)|key.split(',').count()).map(|(_,v)|v)
+            .or_else(||variants.get("" )).ok_or_else(||format!("No matching variant {variant_key} for {block}"))?;
+        let mut out=Vec::new();let mut textures=HashSet::new();parse_apply(resources,apply,&ns,&mut out,&mut textures)?;
+        if let Some(multipart)=state.get("multipart").and_then(Value::as_array) {
+            for entry in multipart {
+                if entry.get("when").is_none_or(|when|condition_matches(when,&properties)) {
+                    if let Some(apply)=entry.get("apply") { parse_apply(resources,apply,&ns,&mut out,&mut textures)?; }
+                }
+            }
+        }
+        Ok(out)
     }
-}
+}}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -167,6 +192,17 @@ mod tests{
             uv:Some(Uv{u0:uv[0].as_f64().unwrap() as f32,v0:uv[1].as_f64().unwrap() as f32,u1:uv[2].as_f64().unwrap() as f32,v1:uv[3].as_f64().unwrap() as f32}),
             rotation:90,cullface:Some("north".into()),tintindex:Some(0)};
         assert_eq!(face.rotation,90);assert_eq!(face.uv.unwrap().u1,13.0);
+    }
+    #[test]fn multipart_conditions_support_or_and_values(){
+        let properties=BTreeMap::from([("facing".to_string(),"north".to_string()),("half".to_string(),"upper".to_string())]);
+        assert!(condition_matches(&serde_json::json!({"facing":["east","north"],"half":"upper"}),&properties));
+        assert!(!condition_matches(&serde_json::json!({"half":"lower"}),&properties));
+    }
+    #[test]fn variants_match_property_subsets_and_alternatives(){
+        let properties=BTreeMap::from([("facing".to_string(),"north".to_string()),("half".to_string(),"top".to_string())]);
+        assert!(variant_matches("facing=north,half=top",&properties));
+        assert!(variant_matches("facing=east|north",&properties));
+        assert!(!variant_matches("facing=south",&properties));
     }
     #[test]fn normalizes_texture_resource_locations(){
         let mut t=BTreeMap::new();t.insert("side".into(),"minecraft:block/oak_planks".into());
