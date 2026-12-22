@@ -60,14 +60,12 @@ fn terrain_height(n:&Perlin,b:Biome,x:i32,z:i32)->i32 {
 }
 fn generate_chunk(cx:i32,cz:i32,seed:u32)->Chunk {
     let n=Perlin::new(seed); let mut c=Chunk::empty(biome_at(seed,&n,cx*16+8,cz*16+8));
-    let mut heights=[0i32;256];
     for z in 0..16 {for x in 0..16 {
         let wx=cx*16+x;let wz=cz*16+z;let b=biome_at(seed,&n,wx,wz);
         let mut h=terrain_height(&n,b,wx,wz);
         // Narrow, winding lowlands become river channels and fill to sea level.
         let river=n.get([wx as f64/235.0+37.0,wz as f64/235.0-19.0]) as f32;
         if b!=Biome::Ocean && river.abs()<0.026 {h=h.min(SEA_LEVEL-2);}
-        heights[(z*16+x) as usize]=h;
         for y in 0..=h {
             let cave=n.get([wx as f64/31.0,y as f64/24.0,wz as f64/31.0]);
             let cave2=n.get([wx as f64/17.0+91.0,y as f64/19.0,wz as f64/17.0]);
