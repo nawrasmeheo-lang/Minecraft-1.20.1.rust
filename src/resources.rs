@@ -368,4 +368,84 @@ mod tests {
         let hash = format!("{:x}", Sha1::digest(b"abc"));
         assert_eq!(hash, "a9993e364706816aba3e25717850c26c9cd0d89d");
     }
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let nonce = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let path = env::temp_dir().join(format!("voxel_resource_{label}_{}_{}", std::process::id(), nonce));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn test_paths(directories: Vec<PathBuf>) -> ResourcePaths {
+        ResourcePaths {
+            config_file: PathBuf::new(), directories, prism_root: None, instance_root: None,
+            minecraft_dir: None, assets_root: None, version: Some("1.20.1".into()), asset_index: None,
+        }
+    }
+
+    #[test]
+    fn first_directory_pack_has_highest_priority() {
+        let base = temp_dir("priority");
+        let high = base.join("high");
+        let low = base.join("low");
+        for (root, value) in [(&high, "high"), (&low, "low")] {
+            fs::create_dir_all(root.join("assets/minecraft")).unwrap();
+            fs::write(root.join("pack.mcmeta"), r#"{"pack":{"pack_format":15,"description":"test"}}"#).unwrap();
+            fs::write(root.join("assets/minecraft/order.txt"), value).unwrap();
+        }
+        let manager = ResourceManager::load(&test_paths(vec![high.clone(), low]));
+        assert_eq!(manager.read("assets/minecraft/order.txt").unwrap(), b"high");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn reads_zip_resource_pack() {
+        use std::io::Write;
+        let base = temp_dir("zip");
+        let zip_path = base.join("test_pack.zip");
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("assets/minecraft/zip.txt", zip::write::FileOptions::default()).unwrap();
+        zip.write_all(b"from zip").unwrap();
+        zip.finish().unwrap();
+        let manager = ResourceManager::load(&test_paths(vec![zip_path]));
+        assert_eq!(manager.read("assets/minecraft/zip.txt").unwrap(), b"from zip");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn resolves_blockstate_model_texture_reference() {
+        let base = temp_dir("model");
+        fs::create_dir_all(base.join("assets/minecraft/blockstates")).unwrap();
+        fs::create_dir_all(base.join("assets/minecraft/models/block")).unwrap();
+        fs::write(base.join("pack.mcmeta"), r#"{"pack":{"pack_format":15,"description":"test"}}"#).unwrap();
+        fs::write(base.join("assets/minecraft/blockstates/stone.json"),
+            r#"{"variants":{"":{"model":"minecraft:block/stone"}}}"#).unwrap();
+        fs::write(base.join("assets/minecraft/models/block/stone.json"),
+            r##"{"textures":{"all":"minecraft:block/stone"}}"##).unwrap();
+        let manager = ResourceManager::load(&test_paths(vec![base.clone()]));
+        assert_eq!(manager.resolve_block_texture("minecraft:stone", "all").unwrap(),
+            "assets/minecraft/textures/block/stone.png");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn verifies_vanilla_asset_object_sha1() {
+        let base = temp_dir("sha1_object");
+        let assets = base.join("assets");
+        fs::create_dir_all(assets.join("indexes")).unwrap();
+        let bytes = b"vanilla-object";
+        let hash = format!("{:x}", Sha1::digest(bytes));
+        let object = assets.join("objects").join(&hash[..2]).join(&hash);
+        fs::create_dir_all(object.parent().unwrap()).unwrap();
+        fs::write(&object, bytes).unwrap();
+        fs::write(assets.join("indexes/5.json"),
+            format!(r#"{{"objects":{{"minecraft/test.txt":{{"hash":"{hash}","size":{}}}}}}}"#, bytes.len())).unwrap();
+        let mut paths = test_paths(Vec::new());
+        paths.assets_root = Some(assets);
+        paths.asset_index = Some("5".into());
+        let manager = ResourceManager::load(&paths);
+        assert_eq!(manager.read("assets/minecraft/test.txt").unwrap(), bytes);
+        fs::remove_dir_all(base).unwrap();
+    }
 }
