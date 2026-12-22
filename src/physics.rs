@@ -94,7 +94,7 @@ impl PlayerPhysics {
     }
 }
 fn approach(current:Vec3,target:Vec3,max_delta:f32)->Vec3{let delta=target-current;let len=delta.length();if len<=max_delta||len==0.0{target}else{current+delta/len*max_delta}}
-fn is_solid(id:u8)->bool{id!=Block::Air as u8&&id!=Block::Water as u8}
+fn is_solid(id:u8)->bool{id!=Block::Air as u8&&id!=Block::Water as u8&&id!=Block::Flower as u8}
 fn collides(w:&World,p:Vec3,r:f32,h:f32)->bool{
     let min=Vec3::new(p.x-r,p.y,p.z-r);let max=Vec3::new(p.x+r-0.0001,p.y+h-0.0001,p.z+r-0.0001);
     for y in min.y.floor() as i32..=max.y.floor() as i32 {for z in min.z.floor() as i32..=max.z.floor() as i32 {for x in min.x.floor() as i32..=max.x.floor() as i32 {
