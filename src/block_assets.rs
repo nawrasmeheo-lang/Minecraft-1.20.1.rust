@@ -69,11 +69,12 @@ fn collect_model(resources:&crate::resources::ResourceManager,id:&str,default_ns
     let path=model_path(id,default_ns);
     if !stack.insert(path.clone()){return Err(format!("Cyclic model parent chain at {path}"));}
     let json=resources.read_json(&path)?;
-    if let Some(map)=json.get("textures").and_then(Value::as_object){
-        for (k,v) in map {if let Some(s)=v.as_str(){textures.insert(k.clone(),s.to_string());}}
-    }
+    // Resolve parents first: child texture variables override inherited definitions.
     if let Some(parent)=json.get("parent").and_then(Value::as_str){
         collect_model(resources,parent,default_ns,stack,textures,elements)?;
+    }
+    if let Some(map)=json.get("textures").and_then(Value::as_object){
+        for (k,v) in map {if let Some(s)=v.as_str(){textures.insert(k.clone(),s.to_string());}}
     }
     // A child model's elements replace inherited elements, rather than append.
     if let Some(raw)=json.get("elements").and_then(Value::as_array){
