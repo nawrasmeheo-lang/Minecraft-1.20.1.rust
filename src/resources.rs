@@ -27,8 +27,10 @@ fn executable_dir() -> PathBuf {
         .or_else(|| env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn add_dir(out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
-    if !path.is_dir() { return; }
+fn add_resource_path(out: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
+    let is_zip = path.is_file() && path.extension().and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case("zip"));
+    if !path.is_dir() && !is_zip { return; }
     let normalized = fs::canonicalize(&path).unwrap_or(path);
     if seen.insert(normalized.clone()) { out.push(normalized); }
 }
@@ -83,7 +85,7 @@ pub fn load_resource_paths() -> ResourcePaths {
             let line = raw.trim();
             if line.is_empty() || line.starts_with('#') { continue; }
             let p = PathBuf::from(line);
-            add_dir(&mut directories, &mut seen, if p.is_absolute() { p } else { base.join(p) });
+            add_resource_path(&mut directories, &mut seen, if p.is_absolute() { p } else { base.join(p) });
         }
     }
 
@@ -109,13 +111,13 @@ pub fn load_resource_paths() -> ResourcePaths {
     let asset_index = minecraft_dir.as_ref().and_then(|p| version.as_deref().and_then(|v| asset_index_id(p, v)));
 
     if let Some(mc) = &minecraft_dir {
-        add_dir(&mut directories, &mut seen, mc.join("resourcepacks"));
+        add_resource_path(&mut directories, &mut seen, mc.join("resourcepacks"));
     }
     if let Some(root) = &prism_root {
-        add_dir(&mut directories, &mut seen, root.join("assets"));
+        add_resource_path(&mut directories, &mut seen, root.join("assets"));
     }
-    add_dir(&mut directories, &mut seen, base.join("resourcepacks"));
-    add_dir(&mut directories, &mut seen, base.join("assets"));
+    add_resource_path(&mut directories, &mut seen, base.join("resourcepacks"));
+    add_resource_path(&mut directories, &mut seen, base.join("assets"));
 
     let assets_root = prism_root.as_ref().map(|p| p.join("assets"))
         .filter(|p| p.join("indexes").is_dir())
