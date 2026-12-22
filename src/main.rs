@@ -308,7 +308,8 @@ fn main()->Result<()> {
                     match code {
                         KeyCode::KeyW=>camera.keys[0]=down,KeyCode::KeyS=>camera.keys[1]=down,
                         KeyCode::KeyA=>camera.keys[2]=down,KeyCode::KeyD=>camera.keys[3]=down,
-                        KeyCode::Space=>camera.keys[6]=down,KeyCode::ShiftLeft|KeyCode::ShiftRight=>camera.keys[4]=down,KeyCode::ControlLeft|KeyCode::ControlRight=>camera.keys[5]=down,\n                        KeyCode::Digit1 if down=>selected_block=Block::Grass as u8,KeyCode::Digit2 if down=>selected_block=Block::Dirt as u8,KeyCode::Digit3 if down=>selected_block=Block::Stone as u8,KeyCode::Digit4 if down=>selected_block=Block::Wood as u8,KeyCode::Digit5 if down=>selected_block=Block::Leaves as u8,
+                        KeyCode::Space=>camera.keys[6]=down,KeyCode::ShiftLeft|KeyCode::ShiftRight=>camera.keys[4]=down,KeyCode::ControlLeft|KeyCode::ControlRight=>camera.keys[5]=down,
+                        KeyCode::Digit1 if down=>selected_block=Block::Grass as u8,KeyCode::Digit2 if down=>selected_block=Block::Dirt as u8,KeyCode::Digit3 if down=>selected_block=Block::Stone as u8,KeyCode::Digit4 if down=>selected_block=Block::Wood as u8,KeyCode::Digit5 if down=>selected_block=Block::Leaves as u8,
                         KeyCode::F5 if down=>{
                             match unsafe { renderer.reload_resources(&mut resource_manager, &mut world) } {
                                 Ok(()) => eprintln!("[resources] Hot reload completed."),
