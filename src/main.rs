@@ -89,9 +89,9 @@ impl Renderer {
         let mut vs=None; let vs_bytes=std::slice::from_raw_parts(vs_blob.GetBufferPointer() as *const u8,vs_blob.GetBufferSize());
         device.CreateVertexShader(vs_bytes,None,Some(&mut vs))?;
         let elements=[
-            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"POSITION\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:0,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
-            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"COLOR\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:12,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
-            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"TEXCOORD\\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32_FLOAT,InputSlot:0,AlignedByteOffset:24,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
+            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"POSITION\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:0,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
+            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"COLOR\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32B32_FLOAT,InputSlot:0,AlignedByteOffset:12,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
+            D3D11_INPUT_ELEMENT_DESC{SemanticName:PCSTR(b"TEXCOORD\0".as_ptr()),SemanticIndex:0,Format:DXGI_FORMAT_R32G32_FLOAT,InputSlot:0,AlignedByteOffset:24,InputSlotClass:D3D11_INPUT_PER_VERTEX_DATA,InstanceDataStepRate:0},
         ];
         let mut input_layout=None;device.CreateInputLayout(&elements,vs_bytes,Some(&mut input_layout))?;
         let mut ps=None; let ps_bytes=std::slice::from_raw_parts(ps_blob.GetBufferPointer() as *const u8,ps_blob.GetBufferSize());
