@@ -120,6 +120,32 @@ impl Renderer {
         context.RSSetViewports(Some(&[vp]));
         Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffer:None,world_vertices:0,atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),width:w,height:h})
     }
+    unsafe fn reload_resources(&mut self, resources: &mut crate::resources::ResourceManager) -> Result<()> {
+        resources.reload();
+        for message in resources.diagnostics() {
+            eprintln!("[resources] {message}");
+        }
+        let atlas = crate::texture::TextureAtlas::from_resources(resources)
+            .map_err(|e| windows::core::Error::new(windows::core::HRESULT(0x80004005u32 as i32), format!("Resource reload failed: {e}")))?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: atlas.image.width(), Height: atlas.image.height(), MipLevels: 1, ArraySize: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0, MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: atlas.image.as_raw().as_ptr() as *const c_void,
+            SysMemPitch: atlas.image.width() * 4, SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        self.device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
+        let mut view = None;
+        self.device.CreateShaderResourceView(&texture.unwrap(), None, Some(&mut view))?;
+        self.atlas_view = view.unwrap();
+        self.context.PSSetShaderResources(0, Some(&[Some(self.atlas_view.clone())]));
+        eprintln!("[resources] Reloaded resource packs and DirectX 11 texture atlas.");
+        Ok(())
+    }
     unsafe fn resize(&mut self,w:u32,h:u32)->Result<()> {
         if w==0||h==0{return Ok(())}
         self.context.OMSetRenderTargets(None,None);
@@ -210,8 +236,9 @@ fn main()->Result<()> {
     for path in &resource_paths.directories {
         eprintln!("Resource folder: {}", path.display());
     }
-    let resource_manager = resources::ResourceManager::load(&resource_paths);
+    let mut resource_manager = resources::ResourceManager::load(&resource_paths);
     let stats = resource_manager.stats();
+    for message in resource_manager.diagnostics() { eprintln!("[resources] {message}"); }
     eprintln!("Resource manager: {} vanilla assets, {} resource-pack roots, {} ZIP packs",
         stats.vanilla_objects, stats.pack_roots, stats.zip_packs);
 
@@ -237,6 +264,12 @@ fn main()->Result<()> {
                         KeyCode::KeyW=>camera.keys[0]=down,KeyCode::KeyS=>camera.keys[1]=down,
                         KeyCode::KeyA=>camera.keys[2]=down,KeyCode::KeyD=>camera.keys[3]=down,
                         KeyCode::Space if down=>player.jump(),KeyCode::ShiftLeft=>camera.keys[5]=down,
+                        KeyCode::F5 if down=>{
+                            match unsafe { renderer.reload_resources(&mut resource_manager) } {
+                                Ok(()) => eprintln!("[resources] Hot reload completed."),
+                                Err(error) => eprintln!("[resources] Hot reload failed: {error}"),
+                            }
+                        },
                         KeyCode::Escape if down=>{camera.locked=false;let _=window.set_cursor_grab(CursorGrabMode::None);window.set_cursor_visible(true);},
                         _=>{}
                     }
