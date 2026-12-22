@@ -51,13 +51,15 @@ pub fn detect_prism_root() -> Option<PathBuf> {
 }
 
 fn instance_version(instance: &Path) -> Option<String> {
-    let pack = fs::read(instance.join("mmc-pack.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_slice(&pack).ok()?;
-    if let Some(components) = value.get("components").and_then(|v| v.as_array()) {
-        for component in components {
-            if component.get("uid").and_then(|v| v.as_str()) == Some("net.minecraft") {
-                if let Some(version) = component.get("version").and_then(|v| v.as_str()) {
-                    return Some(version.to_string());
+    if let Ok(pack) = fs::read(instance.join("mmc-pack.json")) {
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&pack) {
+            if let Some(components) = value.get("components").and_then(|v| v.as_array()) {
+                for component in components {
+                    if component.get("uid").and_then(|v| v.as_str()) == Some("net.minecraft") {
+                        if let Some(version) = component.get("version").and_then(|v| v.as_str()) {
+                            return Some(version.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -122,6 +124,9 @@ pub fn load_resource_paths() -> ResourcePaths {
     let assets_root = prism_root.as_ref().map(|p| p.join("assets"))
         .filter(|p| p.join("indexes").is_dir())
         .or_else(|| minecraft_dir.as_ref().map(|p| p.join("assets")).filter(|p| p.join("indexes").is_dir()));
+    let asset_index = asset_index.or_else(|| {
+        assets_root.as_ref().filter(|p| p.join("indexes/5.json").is_file()).map(|_| "5".to_string())
+    });
     ResourcePaths { config_file, directories, prism_root, instance_root, minecraft_dir, assets_root, version, asset_index }
 }
 
