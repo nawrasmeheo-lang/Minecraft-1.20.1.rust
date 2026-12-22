@@ -327,7 +327,7 @@ fn main()->Result<()> {
                     if let Some(hit)=raycast(&world,camera.position,camera.forward(),5.0){
                         let changed=match button {
                             MouseButton::Left=>world.set_block(hit.block[0],hit.block[1],hit.block[2],Block::Air as u8),
-                            MouseButton::Right=>{let p=hit.previous;let intersects=p[0] as f32+1.0>feet.x-player.half_width&&p[0] as f32<feet.x+player.half_width&&p[1] as f32+1.0>feet.y&&p[1] as f32<feet.y+player.height&&p[2] as f32+1.0>feet.z-player.half_width&&p[2] as f32<feet.z+player.half_width;if intersects{false}else{world.set_block(p[0],p[1],p[2],selected_block)}},
+                            MouseButton::Right=>{let p=hit.previous;let intersects=(p[0] as f32+1.0)>feet.x-player.half_width&&(p[0] as f32)<feet.x+player.half_width&&(p[1] as f32+1.0)>feet.y&&(p[1] as f32)<feet.y+player.height&&(p[2] as f32+1.0)>feet.z-player.half_width&&(p[2] as f32)<feet.z+player.half_width;if intersects{false}else{world.set_block(p[0],p[1],p[2],selected_block)}},
                             _=>false
                         };
                         if changed{unsafe{let _=renderer.sync_world(&world);}}
