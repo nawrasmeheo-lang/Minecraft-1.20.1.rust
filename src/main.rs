@@ -1,6 +1,6 @@
 use glam::{Mat4, Vec3};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{ffi::c_void, time::Instant};
+use std::{collections::HashMap, ffi::c_void, time::Instant};
 use windows::{
     core::{PCSTR, Result},
     Win32::{
@@ -67,7 +67,7 @@ struct Renderer {
     device: ID3D11Device, context: ID3D11DeviceContext, swap: IDXGISwapChain,
     rtv: Option<ID3D11RenderTargetView>, depth: Option<ID3D11DepthStencilView>,
     _depth_tex: Option<ID3D11Texture2D>, vs: ID3D11VertexShader, ps: ID3D11PixelShader,
-    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffer: Option<ID3D11Buffer>, world_vertices:u32, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, width:u32, height:u32,
+    constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffers: HashMap<(i32,i32),(ID3D11Buffer,u32)>, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, width:u32, height:u32,
 }
 impl Renderer {
     unsafe fn new(hwnd:HWND,w:u32,h:u32, resource_manager: &crate::resources::ResourceManager)->Result<Self> {
@@ -119,7 +119,7 @@ impl Renderer {
         context.OMSetRenderTargets(Some(&[Some(rtv.clone())]),Some(&depth));
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         context.RSSetViewports(Some(&[vp]));
-        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffer:None,world_vertices:0,atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),width:w,height:h})
+        Ok(Self{device,context,swap,rtv:Some(rtv),depth:Some(depth),_depth_tex:Some(depth_tex),vs:vs.unwrap(),ps:ps.unwrap(),constants:constants.unwrap(),input_layout:input_layout.unwrap(),world_buffers:HashMap::new(),atlas_view:atlas_view.unwrap(),atlas_sampler:atlas_sampler.unwrap(),width:w,height:h})
     }
     unsafe fn reload_resources(&mut self, resources: &mut crate::resources::ResourceManager) -> Result<()> {
         resources.reload();
@@ -165,14 +165,19 @@ impl Renderer {
         let vp=D3D11_VIEWPORT{TopLeftX:0.0,TopLeftY:0.0,Width:w as f32,Height:h as f32,MinDepth:0.0,MaxDepth:1.0};
         self.context.RSSetViewports(Some(&[vp]));Ok(())
     }
-    unsafe fn upload_world(&mut self,vertices:&[Vertex])->Result<()> {
-        self.world_vertices=vertices.len() as u32;
-        if vertices.is_empty(){self.world_buffer=None;return Ok(());}
-        let bytes=std::mem::size_of_val(vertices);
-        let desc=D3D11_BUFFER_DESC{ByteWidth:bytes as u32,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_VERTEX_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
-        let data=D3D11_SUBRESOURCE_DATA{pSysMem:vertices.as_ptr() as *const c_void,SysMemPitch:0,SysMemSlicePitch:0};
-        let mut buffer=None;self.device.CreateBuffer(&desc,Some(&data),Some(&mut buffer))?;
-        self.world_buffer=buffer;Ok(())
+    unsafe fn sync_world(&mut self,world:&World)->Result<()> {
+        let mut live=std::collections::HashSet::new();
+        for (key,vertices) in world.mesh_chunks() {
+            live.insert(key);
+            if vertices.is_empty(){self.world_buffers.remove(&key);continue;}
+            let bytes=std::mem::size_of_val(vertices);
+            let desc=D3D11_BUFFER_DESC{ByteWidth:bytes as u32,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_VERTEX_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
+            let data=D3D11_SUBRESOURCE_DATA{pSysMem:vertices.as_ptr() as *const c_void,SysMemPitch:0,SysMemSlicePitch:0};
+            let mut buffer=None;self.device.CreateBuffer(&desc,Some(&data),Some(&mut buffer))?;
+            self.world_buffers.insert(key,(buffer.unwrap(),vertices.len() as u32));
+        }
+        self.world_buffers.retain(|key,_|live.contains(key));
+        Ok(())
     }
     unsafe fn draw_lines(&self,vertices:&[Vertex],mvp:Mat4) {
         if vertices.is_empty(){return;}
@@ -189,7 +194,7 @@ impl Renderer {
             self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
     }
-    unsafe fn draw(&self,camera:&Camera,_hit:Option<[i32;3]>) {
+    unsafe fn draw(&self,camera:&Camera,visible:&[(i32,i32)],_hit:Option<[i32;3]>) {
         let clear=[0.48,0.68,0.88,1.0];
         self.context.OMSetRenderTargets(Some(&[self.rtv.clone()]),self.depth.as_ref());
         self.context.ClearRenderTargetView(self.rtv.as_ref().unwrap(),&clear);
@@ -203,10 +208,13 @@ impl Renderer {
         self.context.PSSetShaderResources(0,Some(&[Some(self.atlas_view.clone())]));
         self.context.PSSetSamplers(0,Some(&[Some(self.atlas_sampler.clone())]));
         self.context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        if let Some(buffer)=&self.world_buffer {
-            let buffers=[Some(buffer.clone())];let stride=[std::mem::size_of::<Vertex>() as u32];let offset=[0u32];
-            self.context.IASetVertexBuffers(0,1,Some(buffers.as_ptr()),Some(stride.as_ptr()),Some(offset.as_ptr()));
-            self.context.Draw(self.world_vertices,0);
+        let stride=[std::mem::size_of::<Vertex>() as u32];let offset=[0u32];
+        for key in visible {
+            if let Some((buffer,count))=self.world_buffers.get(key) {
+                let buffers=[Some(buffer.clone())];
+                self.context.IASetVertexBuffers(0,1,Some(buffers.as_ptr()),Some(stride.as_ptr()),Some(offset.as_ptr()));
+                self.context.Draw(*count,0);
+            }
         }
         if let Some(p)=_hit {
             let x=p[0] as f32;let y=p[1] as f32;let z=p[2] as f32;let e=0.003;
@@ -219,6 +227,20 @@ impl Renderer {
         self.draw_lines(&cross,Mat4::IDENTITY);
         let _=self.swap.Present(1,DXGI_PRESENT(0));
     }
+}
+fn extract_frustum_planes(m:Mat4)->[[f32;4];6] {
+    let c=m.to_cols_array_2d();
+    let row=[ [c[0][0],c[1][0],c[2][0],c[3][0]],
+              [c[0][1],c[1][1],c[2][1],c[3][1]],
+              [c[0][2],c[1][2],c[2][2],c[3][2]],
+              [c[0][3],c[1][3],c[2][3],c[3][3]] ];
+    let mut planes=[[0.0;4];6];
+    for i in 0..3 {for j in 0..4 {
+        planes[i*2][j]=row[3][j]+row[i][j];
+        planes[i*2+1][j]=row[3][j]-row[i][j];
+    }}
+    for p in &mut planes {let len=(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]).sqrt();if len>0.0{for v in p{*v/=len;}}}
+    planes
 }
 unsafe fn compile(src:&[u8],entry:&[u8],target:&[u8])->Result<ID3DBlob>{
     let mut code=None;let mut errors=None;
@@ -252,7 +274,7 @@ fn main()->Result<()> {
     };
     let size=window.inner_size();
     let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1),&resource_manager)?};
-    let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.upload_world(&world.vertices);};let mut last=Instant::now();
+    let mut camera=Camera::new();camera.position=Vec3::new(0.0,99.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,98.0,-8.0);let seed=std::env::var("VOXEL_SEED").ok().and_then(|v|v.parse::<u32>().ok()).unwrap_or(0x51A7);let mut world=World::with_seed(6,seed);world.set_save_dir("worlds/default");let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.sync_world(&world);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
         match event {
@@ -286,15 +308,18 @@ fn main()->Result<()> {
                             MouseButton::Right=>world.set_block(hit.previous[0],hit.previous[1],hit.previous[2],Block::Dirt as u8),
                             _=>false
                         };
-                        if changed{unsafe{let _=renderer.upload_world(&world.vertices);}}
+                        if changed{unsafe{let _=renderer.sync_world(&world);}}
                     }
                 },
                 WindowEvent::RedrawRequested=>{
                     let now=Instant::now();let dt=(now-last).as_secs_f32().min(0.05);last=now;
                     player.step(&world,&mut feet,camera.wish(),dt);camera.position=feet+Vec3::Y*1.62;
-                    if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.upload_world(&world.vertices);}}
+                    if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.sync_world(&world);}}
                     let hit=raycast(&world,camera.position,camera.forward(),5.0).map(|h|h.block);
-                    unsafe{renderer.draw(&camera,hit);}
+                    let vp=camera.view_projection(renderer.width as f32,renderer.height as f32);
+                    let planes=extract_frustum_planes(vp);
+                    let visible=world.visible_chunks(planes);
+                    unsafe{renderer.draw(&camera,&visible,hit);}
                 },
                 _=>{}
             },
