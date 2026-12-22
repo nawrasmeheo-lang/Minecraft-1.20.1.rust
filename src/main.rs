@@ -18,6 +18,7 @@ mod world;
 mod texture;
 mod physics;
 mod resources;
+mod block_assets;
 use world::{Block, Vertex, World};
 use physics::{raycast, PlayerPhysics};
 use winit::{
@@ -261,6 +262,17 @@ fn main()->Result<()> {
     }
     let mut resource_manager = resources::ResourceManager::load(&resource_paths);
     let stats = resource_manager.stats();
+    let block_models = block_assets::BlockModelRegistry::load(&resource_manager, &[
+        "grass_block", "dirt", "stone", "water", "sand", "snow", "oak_log",
+        "oak_leaves", "coal_ore", "iron_ore", "gold_ore", "diamond_ore",
+        "gravel", "bedrock", "cactus", "dandelion", "oak_slab", "oak_stairs",
+        "oak_fence", "oak_door", "glass"
+    ]);
+    eprintln!("[block models] loaded {} blockstates, {} texture references, {} diagnostics",
+        block_models.blocks.len(), block_models.texture_paths.len(), block_models.diagnostics.len());
+    for message in block_models.diagnostics.iter().take(12) {
+        eprintln!("[block models] {message}");
+    }
     for message in resource_manager.diagnostics() { eprintln!("[resources] {message}"); }
     eprintln!("Resource manager: {} vanilla assets, {} resource-pack roots, {} ZIP packs",
         stats.vanilla_objects, stats.pack_roots, stats.zip_packs);
