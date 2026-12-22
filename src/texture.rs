@@ -88,3 +88,42 @@ pub fn block_uv_for(block: u8, side: usize) -> BlockUv {
     BlockUv { min: [(tile * 16.0 + 0.5) / 64.0, 0.5 / 16.0],
               max: [(tile * 16.0 + 15.5) / 64.0, 15.5 / 16.0] }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logical_resource_paths_are_exact_atlas_keys() {
+        let rect = UvRect { min: [0.1, 0.2], max: [0.3, 0.4] };
+        let mut tiles = BTreeMap::new();
+        tiles.insert("assets/minecraft/textures/block/stone.png".to_string(), rect);
+        let atlas = TextureAtlas {
+            image: RgbaImage::new(TILE, TILE),
+            tiles,
+            columns: 1,
+            rows: 1,
+        };
+
+        assert_eq!(
+            atlas.uv("assets/minecraft/textures/block/stone.png"),
+            Some(rect)
+        );
+        assert_eq!(atlas.uv("stone"), None);
+    }
+
+    #[test]
+    fn legacy_filename_lookup_is_case_insensitive() {
+        let rect = UvRect { min: [0.0, 0.0], max: [1.0, 1.0] };
+        let mut tiles = BTreeMap::new();
+        tiles.insert("stone".to_string(), rect);
+        let atlas = TextureAtlas {
+            image: RgbaImage::new(TILE, TILE),
+            tiles,
+            columns: 1,
+            rows: 1,
+        };
+
+        assert_eq!(atlas.uv_by_filename("STONE"), Some(rect));
+    }
+}
