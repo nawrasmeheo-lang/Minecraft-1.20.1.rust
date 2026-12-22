@@ -185,7 +185,7 @@ impl BlockModelRegistry {
         if out.is_empty() { return Err(format!("No matching model parts for {block} with properties {variant_key}")); }
         Ok(out)
     }
-}}
+}
 #[cfg(test)]
 mod tests{
     use super::*;
