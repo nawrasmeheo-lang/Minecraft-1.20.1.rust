@@ -221,3 +221,46 @@ impl World {
         }).collect()
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn world_height_is_384_and_chunk_storage_is_bounded() {
+        let c=Chunk::empty(Biome::Plains);
+        assert_eq!(c.blocks.len(),16*16*384);
+        assert_eq!(WORLD_H,384);
+    }
+    #[test]
+    fn generation_is_deterministic_for_a_seed() {
+        let a=generate_chunk(-3,7,12345);
+        let b=generate_chunk(-3,7,12345);
+        assert_eq!(a.blocks,b.blocks);
+        let other=generate_chunk(-3,7,54321);
+        assert_ne!(a.blocks,other.blocks);
+    }
+    #[test]
+    fn greedy_mesh_emits_geometry_for_solid_chunk() {
+        let mut w=World::with_seed(2,1);
+        let mut c=Chunk::empty(Biome::Plains);
+        c.blocks[index(1,1,1)]=Block::Stone as u8;
+        w.chunks.insert((0,0),c);
+        w.rebuild_mesh();
+        assert_eq!(w.vertices.len(),36);
+    }
+    #[test]
+    fn chunk_save_round_trip_preserves_voxels() {
+        let root=std::env::temp_dir().join(format!("voxel-world-test-{}",std::process::id()));
+        let mut w=World::with_seed(2,77);
+        w.set_save_dir(&root);
+        let mut c=Chunk::empty(Biome::Forest);
+        c.blocks[index(2,33,9)]=Block::DiamondOre as u8;
+        w.chunks.insert((4,-2),c);
+        w.dirty.insert((4,-2));
+        w.save_all();
+        let loaded=w.load_chunk((4,-2)).expect("saved chunk");
+        assert_eq!(loaded.get(2,33,9),Block::DiamondOre as u8);
+        let _=fs::remove_dir_all(root);
+    }
+}
