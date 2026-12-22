@@ -121,7 +121,7 @@ impl EntityEngine {
             let mut spawned=0;
             for n in 0..8 {if self.entities.len()>=self.max_entities{break;}
                 let x=player.x+((n as f32*2.399).cos()*18.0);let z=player.z+((n as f32*2.399).sin()*18.0);
-                let ix=x.floor() as i32;let iz=z.floor() as i32;let mut y=world::WORLD_H-2;
+                let ix=x.floor() as i32;let iz=z.floor() as i32;let mut y=crate::world::WORLD_H-2;
                 while y>1 && world.block_at(ix,y,iz)==0 {y-=1;} if y<=1{continue;}
                 let above=world.block_at(ix,y+1,iz);if above!=0{continue;}
                 let biome=world.biome_at(ix,iz);
