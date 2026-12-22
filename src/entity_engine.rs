@@ -132,7 +132,7 @@ impl EntityEngine {
             e.position+=e.velocity*dt;e.position.y=e.position.y.max(1.0);
             if e.kind.hostile() && dist<2.0 && e.attack_cooldown<=0.0{e.state=AiState::Attack;}
         }
-        self.entities.retain(|e|e.state!=AiState::Dead || e.age<e.age+0.001);
+        self.entities.retain(|e|e.state!=AiState::Dead);
         events
     }
 }
