@@ -188,7 +188,9 @@ fn model_mesh(chunk:&Chunk,cx:i32,cz:i32,neighbors:&HashMap<(i32,i32),Chunk>,reg
             let uv=face.uv.unwrap_or(crate::block_assets::Uv{u0:0.0,v0:0.0,u1:16.0,v1:16.0});
             let u0=uvmin[0]+(uv.u0/16.0)*(uvmax[0]-uvmin[0]);let u1=uvmin[0]+(uv.u1/16.0)*(uvmax[0]-uvmin[0]);
             let v0=uvmin[1]+(uv.v0/16.0)*(uvmax[1]-uvmin[1]);let v1=uvmin[1]+(uv.v1/16.0)*(uvmax[1]-uvmin[1]);
-            let uvs=[[u0,v0],[u1,v0],[u1,v1],[u0,v1]];
+            let base_uvs=[[u0,v0],[u1,v0],[u1,v1],[u0,v1]];
+            let shift=((face.rotation/90)%4) as usize;
+            let uvs=std::array::from_fn::<_,4,_>(|i|base_uvs[(i+4-shift)%4]);
             let color=block_color(id,axis*2+positive as usize);
             let order=if positive{[0,1,2,0,2,3]}else{[0,3,2,0,2,1]};
             for index in order {let p=points[index];let uv=uvs[index];out.push(Vertex{position:p,color,uv});}
