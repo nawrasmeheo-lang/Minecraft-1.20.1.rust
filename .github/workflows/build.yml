@@ -30,6 +30,9 @@ jobs:
       - name: Check project
         run: cargo check --all-targets
 
+      - name: Test resource manager
+        run: cargo test --all-targets
+
       - name: Build release executable
         run: cargo build --release
 
