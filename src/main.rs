@@ -13,6 +13,7 @@ use windows::{
         },
     },
 };
+mod world_engine;
 mod world;
 mod texture;
 mod physics;
