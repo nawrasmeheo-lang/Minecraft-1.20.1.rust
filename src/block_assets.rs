@@ -122,6 +122,7 @@ fn parse_apply(resources:&crate::resources::ResourceManager,apply:&Value,default
     }Ok(())
 }
 fn condition_matches(condition:&Value, properties:&BTreeMap<String,String>)->bool {
+    if let Some(clauses)=condition.as_array() { return clauses.iter().any(|clause|condition_matches(clause,properties)); }
     let Some(map)=condition.as_object() else { return true; };
     map.iter().all(|(key, expected)| {
         let Some(actual)=properties.get(key) else { return false; };
@@ -167,11 +168,13 @@ impl BlockModelRegistry {
     pub fn load_variant(resources:&crate::resources::ResourceManager,block:&str,variant_key:&str)->Result<Vec<ModelPart>,String>{
         let (ns,path)=resource_id(block,"minecraft");
         let state=resources.read_json(&format!("assets/{ns}/blockstates/{path}.json"))?;
-        let variants=state.get("variants").and_then(Value::as_object).ok_or_else(||format!("{block} has no variants"))?;
         let properties:BTreeMap<String,String>=variant_key.split(',').filter_map(|part|part.split_once('=').map(|(k,v)|(k.to_string(),v.to_string()))).collect();
-        let apply=variants.iter().filter(|(key,_)|variant_matches(key,&properties)).max_by_key(|(key,_)|key.split(',').count()).map(|(_,v)|v)
-            .or_else(||variants.get("" )).ok_or_else(||format!("No matching variant {variant_key} for {block}"))?;
-        let mut out=Vec::new();let mut textures=HashSet::new();parse_apply(resources,apply,&ns,&mut out,&mut textures)?;
+        let mut out=Vec::new();let mut textures=HashSet::new();
+        if let Some(variants)=state.get("variants").and_then(Value::as_object) {
+            let apply=variants.iter().filter(|(key,_)|variant_matches(key,&properties)).max_by_key(|(key,_)|key.split(',').count()).map(|(_,v)|v)
+                .or_else(||variants.get(""));
+            if let Some(apply)=apply { parse_apply(resources,apply,&ns,&mut out,&mut textures)?; }
+        }
         if let Some(multipart)=state.get("multipart").and_then(Value::as_array) {
             for entry in multipart {
                 if entry.get("when").is_none_or(|when|condition_matches(when,&properties)) {
@@ -179,6 +182,7 @@ impl BlockModelRegistry {
                 }
             }
         }
+        if out.is_empty() { return Err(format!("No matching model parts for {block} with properties {variant_key}")); }
         Ok(out)
     }
 }}
