@@ -44,23 +44,24 @@ impl TextureAtlas {
 impl TextureAtlas {
     /// Builds the initial terrain atlas from vanilla Minecraft logical resource paths.
     pub fn from_resources(resources: &crate::resources::ResourceManager) -> Result<Self, String> {
-        let names = [
-            "minecraft/textures/block/grass_block_top.png",
-            "minecraft/textures/block/grass_block_side.png",
-            "minecraft/textures/block/dirt.png",
-            "minecraft/textures/block/stone.png",
+        let requests = [
+            ("minecraft/textures/block/grass_block_top.png", "grass_block", "top"),
+            ("minecraft/textures/block/grass_block_side.png", "grass_block", "side"),
+            ("minecraft/textures/block/dirt.png", "dirt", "all"),
+            ("minecraft/textures/block/stone.png", "stone", "all"),
         ];
         let mut atlas_image = RgbaImage::new(TILE * 4, TILE);
         let mut tiles = BTreeMap::new();
-        for (i, name) in names.iter().enumerate() {
-            let logical = format!("assets/{name}");
+        for (i, (name, block, face)) in requests.iter().enumerate() {
+            let logical = resources.resolve_block_texture(block, face)
+                .or_else(|_| Ok::<String, String>(format!("assets/{name}")))?;
             let source = resources.load_png(&logical)
-                .or_else(|_| resources.load_png(&logical.replace("grass_block_side.png", "grass_block_top.png")))?;
+                .map_err(|e| format!("Required block texture {block} ({face}) resolved to {logical}: {e}"))?;
             let tile = image::imageops::resize(&source, TILE, TILE, FilterType::Nearest);
             let x = i as u32 * TILE;
             image::imageops::replace(&mut atlas_image, &tile, x as i64, 0);
             let w = atlas_image.width() as f32;
-            tiles.insert(name.to_string(), UvRect {
+            tiles.insert((*name).to_string(), UvRect {
                 min: [(x as f32 + 0.5) / w, 0.5 / TILE as f32],
                 max: [(x as f32 + 15.5) / w, 15.5 / TILE as f32],
             });
