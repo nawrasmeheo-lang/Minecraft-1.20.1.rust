@@ -69,7 +69,7 @@ struct Renderer {
     constants: ID3D11Buffer, input_layout: ID3D11InputLayout, world_buffer: Option<ID3D11Buffer>, world_vertices:u32, atlas_view: ID3D11ShaderResourceView, atlas_sampler: ID3D11SamplerState, width:u32, height:u32,
 }
 impl Renderer {
-    unsafe fn new(hwnd:HWND,w:u32,h:u32)->Result<Self> {
+    unsafe fn new(hwnd:HWND,w:u32,h:u32, resource_manager: &crate::resources::ResourceManager)->Result<Self> {
         let desc=DXGI_SWAP_CHAIN_DESC {
             BufferDesc:DXGI_MODE_DESC { Width:w, Height:h, RefreshRate:DXGI_RATIONAL{Numerator:60,Denominator:1}, Format:DXGI_FORMAT_R8G8B8A8_UNORM, ScanlineOrdering:DXGI_MODE_SCANLINE_ORDER_UNSPECIFIED, Scaling:DXGI_MODE_SCALING_UNSPECIFIED },
             SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0}, BufferUsage:DXGI_USAGE_RENDER_TARGET_OUTPUT,
@@ -214,7 +214,6 @@ fn main()->Result<()> {
     let stats = resource_manager.stats();
     eprintln!("Resource manager: {} vanilla assets, {} resource-pack roots, {} ZIP packs",
         stats.vanilla_objects, stats.pack_roots, stats.zip_packs);
-    let _resource_manager = resource_manager;
 
     let event_loop=EventLoop::new().expect("event loop");
     let window=WindowBuilder::new().with_title("Rust Voxel Engine - DX11 | WASD + Mouse | Chunks: 6")
@@ -224,7 +223,7 @@ fn main()->Result<()> {
         _=>panic!("This renderer requires Windows"),
     };
     let size=window.inner_size();
-    let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1))?};
+    let mut renderer=unsafe{Renderer::new(hwnd,size.width.max(1),size.height.max(1),&resource_manager)?};
     let mut camera=Camera::new();camera.position=Vec3::new(0.0,69.62,-8.0);let mut player=PlayerPhysics::default();let mut feet=Vec3::new(0.0,68.0,-8.0);let mut world=World::new(6);let _=world.update(camera.position.x,camera.position.z);unsafe{let _=renderer.upload_world(&world.vertices);};let mut last=Instant::now();
     event_loop.run(move |event,target|{
         target.set_control_flow(ControlFlow::Poll);
