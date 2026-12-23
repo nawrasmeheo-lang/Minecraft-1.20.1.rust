@@ -12,7 +12,7 @@ impl EntityKind {
     pub const ALL:[Self;8]=[Self::Zombie,Self::Skeleton,Self::Creeper,Self::Spider,Self::Cow,Self::Pig,Self::Sheep,Self::Chicken];
     pub fn id(self)->&'static str { match self {Self::Zombie=>"zombie",Self::Skeleton=>"skeleton",Self::Creeper=>"creeper",Self::Spider=>"spider",Self::Cow=>"cow",Self::Pig=>"pig",Self::Sheep=>"sheep",Self::Chicken=>"chicken"} }
     pub fn hostile(self)->bool { matches!(self,Self::Zombie|Self::Skeleton|Self::Creeper|Self::Spider) }
-    fn stats(self)->(f32,f32,f32) { match self {Self::Zombie=>(20.0,0.23,3.0),Self::Skeleton=>(20.0,0.25,3.0),Self::Creeper=>(20.0,0.25,18.0),Self::Spider=>(16.0,0.30,2.0),Self::Cow=>(10.0,0.20,0.0),Self::Pig=>(10.0,0.25,0.0),Self::Sheep=>(8.0,0.23,0.0),Self::Chicken=>(4.0,0.22,0.0)} }
+    fn stats(self)->(f32,f32,f32) { match self {Self::Zombie=>(20.0,2.3,3.0),Self::Skeleton=>(20.0,2.5,3.0),Self::Creeper=>(20.0,2.5,18.0),Self::Spider=>(16.0,3.0,2.0),Self::Cow=>(10.0,2.0,0.0),Self::Pig=>(10.0,2.5,0.0),Self::Sheep=>(8.0,2.3,0.0),Self::Chicken=>(4.0,2.2,0.0)} }
 }
 #[derive(Clone, Debug)]
 pub struct Bone { pub name:String, pub parent:Option<usize>, pub pivot:Vec3, pub rotation:Vec3 }
@@ -112,10 +112,11 @@ impl EntityEngine {
         self.entities.push(Entity{id,kind,position,velocity:Vec3::ZERO,yaw:0.0,health,max_health:health,state:AiState::Idle,target:None,age:0.0,attack_cooldown:0.0,fall_distance:0.0,animation_time:0.0});id
     }
     pub fn damage(&mut self,id:u64,amount:f32)->bool {
+        if !amount.is_finite() || amount<=0.0{return false;}
         if let Some(e)=self.entities.iter_mut().find(|e|e.id==id && e.state!=AiState::Dead){e.health=(e.health-amount.max(0.0)).max(0.0);if e.health==0.0{e.state=AiState::Dead;return true;}}false
     }
     pub fn tick(&mut self,world:&crate::world::World,player:Vec3,day_time:u64,dt:f32)->EntityEvents {
-        let dt=dt.clamp(0.0,0.05);let mut events=EntityEvents::default();self.spawn_clock+=dt;
+        let dt=if dt.is_finite(){dt.clamp(0.0,0.05)}else{0.0};let mut events=EntityEvents::default();self.spawn_clock+=dt;
         if self.spawn_clock>=2.0 && self.entities.len()<self.max_entities {
             self.spawn_clock=0.0;let night=day_time%24000>=13000 && day_time%24000<23000;
             let mut spawned=0;
@@ -140,13 +141,22 @@ impl EntityEngine {
             if e.kind.hostile() {if dist<16.0{e.target=Some(player);e.state=if dist<1.65{AiState::Attack}else{AiState::Chase};}else if e.state==AiState::Chase{e.target=None;e.state=AiState::Wander;}}
             else if dist<5.0 {e.state=AiState::Flee;e.target=Some(e.position-delta.normalize_or_zero()*8.0);}
             else if e.age>3.0 && (e.age as u32)%7==0 {e.state=AiState::Wander;e.target=Some(e.position+Vec3::new((e.id as f32).sin()*4.0,0.0,(e.id as f32).cos()*4.0));}
+            if e.state==AiState::Attack && dist>=1.8 {e.state=AiState::Chase;}
             if e.state==AiState::Attack {if e.attack_cooldown<=0.0 && dist<1.8{events.player_damage+=damage;e.attack_cooldown=if e.kind==EntityKind::Creeper{2.0}else{1.2};if e.kind==EntityKind::Creeper{e.health=0.0;e.state=AiState::Dead;events.killed+=1;}}continue;}
             if let Some(target)=e.target {let d=target-e.position;let horizontal=Vec3::new(d.x,0.0,d.z);if horizontal.length()>0.8{let dir=horizontal.normalize();e.velocity.x=dir.x*speed;e.velocity.z=dir.z*speed;e.yaw=dir.x.atan2(dir.z);}else{e.target=None;}}
             else {e.velocity.x*=0.8;e.velocity.z*=0.8;}
-            let x=(e.position.x+e.velocity.x*dt).floor() as i32;let z=(e.position.z+e.velocity.z*dt).floor() as i32;
-            let bx=world.block_at(x,e.position.y.floor() as i32,z);if bx==0{e.velocity.y-=24.0*dt;}else{e.velocity.y=e.velocity.y.max(0.0);}
-            e.position+=e.velocity*dt;e.position.y=e.position.y.max(1.0);
-            if e.kind.hostile() && dist<2.0 && e.attack_cooldown<=0.0{e.state=AiState::Attack;}
+            // Axis-separated voxel collision. Position is the centre of the feet.
+            let solid=|p:Vec3| {let x=p.x.floor() as i32;let y=p.y.floor() as i32;let z=p.z.floor() as i32;let b=world.block_at(x,y,z);b!=0 && b!=crate::world::Block::Water as u8};
+            let clear=|p:Vec3| {[-0.28,0.28].iter().all(|x|[-0.28,0.28].iter().all(|z|[0.02,0.9,1.75].iter().all(|y|!solid(p+Vec3::new(*x,*y,*z)))))};
+            let grounded=!clear(e.position-Vec3::Y*0.06);
+            if grounded {e.velocity.y=e.velocity.y.max(0.0);e.fall_distance=0.0;}else{e.velocity.y-=24.0*dt;}
+            let mut next=e.position+Vec3::X*e.velocity.x*dt;
+            if clear(next){e.position=next;}else if grounded && clear(next+Vec3::Y){e.position=next+Vec3::Y;e.velocity.y=0.0;}else{e.velocity.x=0.0;}
+            next=e.position+Vec3::Z*e.velocity.z*dt;
+            if clear(next){e.position=next;}else if grounded && clear(next+Vec3::Y){e.position=next+Vec3::Y;e.velocity.y=0.0;}else{e.velocity.z=0.0;}
+            let dy=e.velocity.y*dt;let steps=((dy.abs()/0.1).ceil() as usize).max(1);let step=dy/steps as f32;
+            for _ in 0..steps {next=e.position+Vec3::Y*step;if clear(next){e.position=next;if step<0.0{e.fall_distance-=step;}}else{if step<0.0 && e.fall_distance>3.0{e.health-=(e.fall_distance-3.0).floor();if e.health<=0.0{e.state=AiState::Dead;events.killed+=1;}}e.fall_distance=0.0;e.velocity.y=0.0;break;}}
+            if e.kind.hostile() && e.position.distance(player)<1.8 && e.attack_cooldown<=0.0{e.state=AiState::Attack;}
         }
         self.entities.retain(|e|e.state!=AiState::Dead);
         events
