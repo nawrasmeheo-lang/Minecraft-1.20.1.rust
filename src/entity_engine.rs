@@ -17,7 +17,7 @@ impl EntityKind {
 #[derive(Clone, Debug)]
 pub struct Bone { pub name:String, pub parent:Option<usize>, pub pivot:Vec3, pub rotation:Vec3 }
 #[derive(Clone, Debug, Default)]
-pub struct EntityModel { pub source:String, pub texture:String, pub bones:Vec<Bone>, pub geometry:Vec<[Vec3;3]>, pub animations:HashMap<String,Vec<AnimationKey>> }
+pub struct EntityModel { pub render_cubes:Vec<RenderCube>, pub source:String, pub texture:String, pub bones:Vec<Bone>, pub geometry:Vec<[Vec3;3]>, pub animations:HashMap<String,Vec<AnimationKey>> }
 impl EntityModel {
     /// Linearly samples a named bone track; angles are expressed in degrees.
     pub fn sample_bone_rotation(&self, animation:&str, bone:&str, time:f32)->Option<Vec3> {
@@ -31,6 +31,8 @@ impl EntityModel {
 }
 #[derive(Clone, Debug)]
 pub struct AnimationKey { pub time:f32, pub bone:Option<String>, pub rotation:Vec3 }
+#[derive(Clone, Debug)]
+pub struct RenderCube { pub bone:usize, pub origin:Vec3, pub size:Vec3, pub uv:[f32;2], pub texture_size:[f32;2] }
 pub trait MimodelAdapter { fn decode(&self, bytes:&[u8])->Result<EntityModel,String>; }
 
 fn vec3(v:Option<&Value>, default:Vec3)->Vec3 {
@@ -39,6 +41,27 @@ fn vec3(v:Option<&Value>, default:Vec3)->Vec3 {
 }
 fn parse_json_model(id:&str, value:&Value)->EntityModel {
     let mut model=EntityModel{source:id.into(),..EntityModel::default()};
+    let root=value.get("minecraft:geometry").and_then(Value::as_array).and_then(|a|a.first()).unwrap_or(value);
+    let desc=root.get("description").unwrap_or(root);
+    let tw=desc.get("texture_width").and_then(Value::as_f64).unwrap_or(64.0) as f32;
+    let th=desc.get("texture_height").and_then(Value::as_f64).unwrap_or(32.0) as f32;
+    if let Some(bones)=root.get("bones").and_then(Value::as_array) {
+        for b in bones {
+            let name=b.get("name").and_then(Value::as_str).unwrap_or("bone").to_string();
+            let parent=b.get("parent").and_then(Value::as_str).and_then(|p|model.bones.iter().position(|x|x.name==p));
+            let idx=model.bones.len();
+            model.bones.push(Bone{name,parent,pivot:vec3(b.get("pivot"),Vec3::ZERO)/16.0,rotation:vec3(b.get("rotation"),Vec3::ZERO)});
+            if let Some(cubes)=b.get("cubes").and_then(Value::as_array) { for c in cubes {
+                let origin=vec3(c.get("origin"),Vec3::ZERO)/16.0;
+                let size=vec3(c.get("size"),Vec3::ZERO)/16.0;
+                let uv=c.get("uv").and_then(Value::as_array);
+                let u=uv.and_then(|a|a.first()).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                let v=uv.and_then(|a|a.get(1)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                if size.min_element()>0.0 { model.render_cubes.push(RenderCube{bone:idx,origin,size,uv:[u,v],texture_size:[tw,th]}); }
+            }}
+        }
+        return model;
+    }
     if let Some(texture)=value.get("textures").and_then(|v|v.get("default")).and_then(Value::as_str){model.texture=texture.to_string();}
     if let Some(bones)=value.get("bones").and_then(Value::as_array) {
         for b in bones { let name=b.get("name").and_then(Value::as_str).unwrap_or("bone").to_string();
@@ -110,6 +133,9 @@ impl EntityEngine {
     pub fn spawn(&mut self,kind:EntityKind,position:Vec3)->u64 {
         let (health,_,_)=kind.stats();let id=self.next_id;self.next_id+=1;
         self.entities.push(Entity{id,kind,position,velocity:Vec3::ZERO,yaw:0.0,health,max_health:health,state:AiState::Idle,target:None,age:0.0,attack_cooldown:0.0,fall_distance:0.0,animation_time:0.0});id
+    }
+    pub fn hit_test(&self, origin:Vec3, direction:Vec3, reach:f32)->Option<u64>{
+        self.entities.iter().filter_map(|e|{let center=e.position+Vec3::Y*0.9;let t=(center-origin).dot(direction);if t<0.0||t>reach{return None;}let d=(origin+direction*t).distance(center);if d<0.75{Some((e.id,t))}else{None}}).min_by(|a,b|a.1.total_cmp(&b.1)).map(|x|x.0)
     }
     pub fn damage(&mut self,id:u64,amount:f32)->bool {
         if !amount.is_finite() || amount<=0.0{return false;}
