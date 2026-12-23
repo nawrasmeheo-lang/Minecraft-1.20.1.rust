@@ -29,7 +29,7 @@ impl EntityModel {
         keys.last().map(|k|k.rotation)
     }
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct AnimationKey { pub time:f32, pub bone:Option<String>, pub rotation:Vec3 }
 pub trait MimodelAdapter { fn decode(&self, bytes:&[u8])->Result<EntityModel,String>; }
 
