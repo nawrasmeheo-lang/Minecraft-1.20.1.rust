@@ -34,6 +34,16 @@ pub struct AnimationKey { pub time:f32, pub bone:Option<String>, pub rotation:Ve
 #[derive(Clone, Debug)]
 pub struct RenderCube { pub bone:usize, pub origin:Vec3, pub size:Vec3, pub uv:[f32;2], pub texture_size:[f32;2] }
 pub trait MimodelAdapter { fn decode(&self, bytes:&[u8])->Result<EntityModel,String>; }
+/// Text MIMODEL interchange: Bedrock-compatible geometry JSON exported by Blockbench.
+pub struct JsonMimodelAdapter;
+impl MimodelAdapter for JsonMimodelAdapter {
+    fn decode(&self,bytes:&[u8])->Result<EntityModel,String>{
+        let value:Value=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;
+        let model=parse_json_model("mimodel-json",&value);
+        if model.render_cubes.is_empty(){return Err("No renderable cubes in MIMODEL JSON".into());}
+        Ok(model)
+    }
+}
 
 fn vec3(v:Option<&Value>, default:Vec3)->Vec3 {
     let Some(a)=v.and_then(Value::as_array) else{return default;};
@@ -82,8 +92,8 @@ pub struct EntityDefinition { pub kind:EntityKind, pub model:EntityModel, pub te
 impl EntityDefinition {
     fn load(kind:EntityKind, resources:&crate::resources::ResourceManager, adapter:Option<&dyn MimodelAdapter>)->Self {
         let id=kind.id(); let mut model=EntityModel::default(); let mut model_loaded=false;
-        let candidates=[format!("assets/minecraft/models/entity/{id}.json"),format!("assets/minecraft/entity/{id}.json"),format!("assets/minecraft/models/entity/{id}/model.json")];
-        for path in candidates {if let Ok(v)=resources.read_json(&path){model=parse_json_model(&path,&v);model_loaded=true;break;}}
+        let candidates=[format!("assets/minecraft/models/entity/{id}.json"),format!("assets/minecraft/entity/{id}.json"),format!("assets/minecraft/models/entity/{id}/model.json"),format!("assets/minecraft/geometry/{id}.geo.json"),format!("assets/minecraft/models/entity/{id}.geo.json")];
+        for path in candidates {if let Ok(v)=resources.read_json(&path){let parsed=parse_json_model(&path,&v);if !parsed.render_cubes.is_empty() || !parsed.geometry.is_empty(){model=parsed;model_loaded=true;break;}}}
         if let Some(adapter)=adapter {
             for path in [format!("assets/minecraft/models/entity/{id}.mimodel"),format!("assets/minecraft/entity/{id}.mimodel")] {
                 if let Ok(bytes)=resources.read(&path) {if let Ok(decoded)=adapter.decode(&bytes){model=decoded;model.source=path;model_loaded=true;break;}}
@@ -99,7 +109,8 @@ impl EntityDefinition {
             EntityKind::Sheep=>vec!["textures/entity/sheep/sheep.png"],
             EntityKind::Chicken=>vec!["textures/entity/chicken.png"],
         };
-        let texture_candidates:Vec<String>=texture_candidates.into_iter().map(|p|format!("assets/minecraft/{p}")).collect();
+        let mut texture_candidates:Vec<String>=texture_candidates.into_iter().map(|p|format!("assets/minecraft/{p}")).collect();
+        if !model.texture.is_empty(){let path=if model.texture.starts_with("assets/"){model.texture.clone()}else{format!("assets/minecraft/{}",model.texture.trim_start_matches("minecraft:"))};texture_candidates.insert(0,path);}
         let mut texture_bytes=None;
         for path in texture_candidates {if let Ok(bytes)=resources.read(&path){model.texture=path.clone();texture_bytes=Some(bytes);break;}}
         if model.texture.is_empty(){model.texture=texture_candidates_for(id);}
@@ -125,7 +136,7 @@ pub struct Entity {
 pub struct EntityEvents { pub spawned:u32, pub killed:u32, pub player_damage:f32 }
 pub struct EntityEngine { pub definitions:HashMap<EntityKind,EntityDefinition>, pub entities:Vec<Entity>, next_id:u64, spawn_clock:f32, pub max_entities:usize }
 impl EntityEngine {
-    pub fn load(resources:&crate::resources::ResourceManager)->Self {Self::load_with_adapter(resources,None)}
+    pub fn load(resources:&crate::resources::ResourceManager)->Self {Self::load_with_adapter(resources,Some(&JsonMimodelAdapter))}
     pub fn load_with_adapter(resources:&crate::resources::ResourceManager,adapter:Option<&dyn MimodelAdapter>)->Self {
         let definitions=EntityKind::ALL.into_iter().map(|k|(k,EntityDefinition::load(k,resources,adapter))).collect();
         Self{definitions,entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:48}
@@ -192,6 +203,14 @@ impl EntityEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bedrock_geometry_builds_render_cubes() {
+        let v=serde_json::json!({"minecraft:geometry":[{"description":{"texture_width":64,"texture_height":32},"bones":[{"name":"body","pivot":[0,8,0],"cubes":[{"origin":[-4,0,-2],"size":[8,12,4],"uv":[16,16]}]}]}]});
+        let m=parse_json_model("test",&v);
+        assert_eq!(m.render_cubes.len(),1);
+        assert_eq!(m.render_cubes[0].bone,0);
+        assert_eq!(m.render_cubes[0].uv,[16.0,16.0]);
+    }
     #[test]
     fn entity_kinds_cover_requested_mobs() {
         assert_eq!(EntityKind::ALL.len(), 8);
