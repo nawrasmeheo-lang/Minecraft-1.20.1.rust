@@ -32,14 +32,34 @@ pub struct PlayerPhysics {
     pub height:f32,
     pub swimming:bool,
     pub health:f32,
+    pub food:u8,
+    pub saturation:f32,
+    pub exhaustion:f32,
+    pub survival_clock:f32,
     pub fall_distance:f32,
     pub last_fall_damage:f32,
 }
 impl Default for PlayerPhysics {
-    fn default()->Self{Self{velocity:Vec3::ZERO,grounded:false,half_width:0.30,height:1.80,swimming:false,health:20.0,fall_distance:0.0,last_fall_damage:0.0}}
+    fn default()->Self{Self{velocity:Vec3::ZERO,grounded:false,half_width:0.30,height:1.80,swimming:false,health:20.0,food:20,saturation:5.0,exhaustion:0.0,survival_clock:0.0,fall_distance:0.0,last_fall_damage:0.0}}
 }
 impl PlayerPhysics {
     pub fn jump(&mut self){if self.grounded{self.velocity.y=8.0;self.grounded=false;}}
+    /// Applies survival-mode food, saturation, exhaustion and natural regeneration.
+    /// Horizontal distance is measured in blocks; invalid frame data is ignored.
+    pub fn tick_survival(&mut self,dt:f32,horizontal_distance:f32,sprinting:bool){
+        let dt=if dt.is_finite(){dt.clamp(0.0,0.25)}else{0.0};
+        let distance=if horizontal_distance.is_finite(){horizontal_distance.max(0.0)}else{0.0};
+        self.exhaustion+=distance*if sprinting{0.1}else{0.01};
+        while self.exhaustion>=4.0 { self.exhaustion-=4.0; if self.saturation>0.0 {self.saturation=(self.saturation-1.0).max(0.0);} else {self.food=self.food.saturating_sub(1);} }
+        if self.food>=18 && self.health<20.0 {
+            self.survival_clock+=dt;
+            while self.survival_clock>=4.0 && self.health<20.0 {self.survival_clock-=4.0;self.health=(self.health+1.0).min(20.0);self.exhaustion+=6.0;}
+        } else if self.food==0 && self.health>1.0 {
+            self.survival_clock+=dt;
+            while self.survival_clock>=4.0 && self.health>1.0 {self.survival_clock-=4.0;self.health=(self.health-1.0).max(1.0);}
+        } else {self.survival_clock=0.0;}
+    }
+
     /// Compatibility entry point for simple callers.
     pub fn step(&mut self,world:&World,pos:&mut Vec3,wish:Vec3,dt:f32){
         self.step_controller(world,pos,ControllerInput{forward:wish.z/4.317,strafe:wish.x/4.317,..Default::default()},ControllerSettings::default(),dt);
@@ -124,4 +144,13 @@ pub fn raycast(world:&World,origin:Vec3,direction:Vec3,max_distance:f32)->Option
         let axis=if tmax[0]<tmax[1]{if tmax[0]<tmax[2]{0}else{2}}else if tmax[1]<tmax[2]{1}else{2};
         distance=tmax[axis];if distance>max_distance{return None;}cell[axis]+=step[axis];tmax[axis]+=inv[axis];
     }
+}
+
+#[cfg(test)]
+mod survival_tests {
+    use super::*;
+    #[test] fn sprinting_consumes_saturation_before_food(){let mut p=PlayerPhysics::default();p.tick_survival(0.0,40.0,true);assert_eq!(p.saturation,4.0);assert_eq!(p.food,20);assert_eq!(p.exhaustion,0.0);}
+    #[test] fn walking_exhaustion_reduces_food_after_saturation_is_empty(){let mut p=PlayerPhysics::default();p.saturation=0.0;p.tick_survival(0.0,400.0,false);assert_eq!(p.food,19);}
+    #[test] fn regeneration_and_starvation_respect_health_limits(){let mut p=PlayerPhysics::default();p.health=18.0;p.tick_survival(4.0,0.0,false);assert_eq!(p.health,19.0);p.food=0;p.health=2.0;p.tick_survival(8.0,0.0,false);assert_eq!(p.health,1.0);}
+    #[test] fn invalid_inputs_do_not_corrupt_survival_state(){let mut p=PlayerPhysics::default();p.tick_survival(f32::NAN,f32::INFINITY,true);assert_eq!(p.food,20);assert_eq!(p.saturation,5.0);assert_eq!(p.exhaustion,0.0);}
 }
