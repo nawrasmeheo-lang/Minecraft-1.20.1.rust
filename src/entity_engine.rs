@@ -4,7 +4,7 @@
 //! is used when supplied by a resource pack; no pretend vanilla geometry is generated.
 use glam::Vec3;
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntityKind { Zombie, Skeleton, Creeper, Spider, Cow, Pig, Sheep, Chicken }
@@ -192,7 +192,7 @@ impl EntityEngine {
             self.spawn_clock=0.0;let night=day_time%24000>=13000 && day_time%24000<23000;
             let mut spawned=0;
             for n in 0..8 {if self.entities.len()>=self.max_entities{break;}
-                let x=player.x+((n as f32*2.399).cos()*18.0);let z=player.z+((n as f32*2.399).sin()*18.0);
+                let seed=self.next_id.wrapping_add(n as u64);let angle=seed as f32*2.3999632;let radius=14.0+(seed%9) as f32;let x=player.x+angle.cos()*radius;let z=player.z+angle.sin()*radius;
                 let ix=x.floor() as i32;let iz=z.floor() as i32;let mut y=crate::world::WORLD_H-2;
                 while y>1 && world.block_at(ix,y,iz)==0 {y-=1;} if y<=1{continue;}
                 let above=world.block_at(ix,y+1,iz);if above!=0{continue;}
@@ -247,6 +247,18 @@ impl EntityEngine {
             for _ in 0..steps {next=e.position+Vec3::Y*step;if clear(next){e.position=next;if step<0.0{e.fall_distance-=step;}}else{if step<0.0 && e.fall_distance>3.0{e.health-=(e.fall_distance-3.0).floor();if e.health<=0.0{e.state=AiState::Dead;events.killed+=1;if let Some(d)=drop_for(e){events.drops.push(d);}}}e.fall_distance=0.0;e.velocity.y=0.0;break;}}
             if e.kind.hostile() && e.position.distance(player)<1.8 && e.attack_cooldown<=0.0{e.state=AiState::Attack;}
         }
+        // Lightweight horizontal entity/entity separation; bounded by max_entities (48).
+        for i in 0..self.entities.len() {
+            for j in (i+1)..self.entities.len() {
+                let delta=Vec3::new(self.entities[j].position.x-self.entities[i].position.x,0.0,self.entities[j].position.z-self.entities[i].position.z);
+                let d2=delta.length_squared();
+                if d2>0.0001 && d2<0.36 {
+                    let push=delta.normalize()*((0.6-d2.sqrt())*0.5);
+                    self.entities[i].position-=push;
+                    self.entities[j].position+=push;
+                }
+            }
+        }
         self.entities.retain(|e|e.state!=AiState::Dead);
         events
     }
@@ -276,5 +288,7 @@ mod tests {
         assert!(!engine.damage(id,2.0));
         assert!(engine.damage(id,2.0));
         assert_eq!(engine.entities[0].state,AiState::Dead);
+        assert_eq!(engine.pending_drops.len(),1);
+        assert_eq!(engine.pending_drops[0].item,"chicken");
     }
 }
