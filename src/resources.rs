@@ -17,6 +17,8 @@ pub struct ResourcePaths {
     pub prism_root: Option<PathBuf>,
     pub instance_root: Option<PathBuf>,
     pub minecraft_dir: Option<PathBuf>,
+    /// Official Minecraft client JAR for the selected instance/version.
+    pub client_jar: Option<PathBuf>,
     pub assets_root: Option<PathBuf>,
     pub version: Option<String>,
     pub asset_index: Option<String>,
@@ -110,6 +112,9 @@ pub fn load_resource_paths() -> ResourcePaths {
         if dot.is_dir() { dot } else { p.clone() }
     });
     let version = instance_root.as_ref().and_then(|p| instance_version(p));
+    let client_jar = minecraft_dir.as_ref().and_then(|mc| version.as_deref().map(|v| {
+        mc.join("versions").join(v).join(format!("{v}.jar"))
+    })).filter(|p| p.is_file());
     let asset_index = minecraft_dir.as_ref().and_then(|p| version.as_deref().and_then(|v| asset_index_id(p, v)));
 
     if let Some(mc) = &minecraft_dir {
@@ -127,7 +132,7 @@ pub fn load_resource_paths() -> ResourcePaths {
     let asset_index = asset_index.or_else(|| {
         assets_root.as_ref().filter(|p| p.join("indexes/5.json").is_file()).map(|_| "5".to_string())
     });
-    ResourcePaths { config_file, directories, prism_root, instance_root, minecraft_dir, assets_root, version, asset_index }
+    ResourcePaths { config_file, directories, prism_root, instance_root, minecraft_dir, client_jar, assets_root, version, asset_index }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -199,6 +204,14 @@ impl ResourceManager {
         }
         // User directory entries and discovered ZIP/folder packs retain their order. First pack wins.
         manager.packs = candidates;
+        // The client JAR is a final resource source: enabled resource packs override it.
+        // It contains vanilla textures and other assets, but entity model geometry is
+        // baked into Java model classes and is not exposed as JSON in this archive.
+        if let Some(jar) = &paths.client_jar {
+            if jar.is_file() && seen.insert(jar.clone()) {
+                manager.packs.push(PackSource::Zip(jar.clone()));
+            }
+        }
 
         if let (Some(assets), Some(index_id)) = (&paths.assets_root, &paths.asset_index) {
             let index_path = assets.join("indexes").join(format!("{index_id}.json"));
@@ -227,6 +240,7 @@ impl ResourceManager {
 
         let mut watched = paths.directories.clone();
         watched.push(paths.config_file.clone());
+        if let Some(jar) = &paths.client_jar { watched.push(jar.clone()); }
         if let Some(a) = &paths.assets_root { watched.push(a.join("indexes").join(format!("{}.json", paths.asset_index.as_deref().unwrap_or("missing")))); }
         manager.stamp = watched.into_iter().map(|p| {
             let modified = fs::metadata(&p).and_then(|m| m.modified()).ok();
@@ -379,7 +393,7 @@ mod tests {
     fn test_paths(directories: Vec<PathBuf>) -> ResourcePaths {
         ResourcePaths {
             config_file: PathBuf::new(), directories, prism_root: None, instance_root: None,
-            minecraft_dir: None, assets_root: None, version: Some("1.20.1".into()), asset_index: None,
+            minecraft_dir: None, client_jar: None, assets_root: None, version: Some("1.20.1".into()), asset_index: None,
         }
     }
 
