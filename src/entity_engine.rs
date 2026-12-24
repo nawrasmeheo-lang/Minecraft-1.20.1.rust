@@ -228,10 +228,11 @@ impl EntityEngine {
                 e.path_repath=(e.path_repath-dt).max(0.0);
                 if e.path_repath<=0.0 || e.path.is_empty(){e.path=find_path(world,e.position,target,12);e.path_repath=0.65;}
                 while e.path.first().is_some_and(|p|Vec3::new(p.x-e.position.x,0.0,p.z-e.position.z).length()<0.45){e.path.remove(0);}
-                let waypoint=e.path.first().copied().unwrap_or(target);
-                let d=waypoint-e.position;let horizontal=Vec3::new(d.x,0.0,d.z);
-                if horizontal.length()>0.35{let dir=horizontal.normalize();e.velocity.x=dir.x*speed;e.velocity.z=dir.z*speed;e.yaw=dir.x.atan2(dir.z);}
-                else{e.velocity.x=0.0;e.velocity.z=0.0;if e.path.is_empty(){e.target=None;}}
+                if let Some(waypoint)=e.path.first().copied() {
+                    let d=waypoint-e.position;let horizontal=Vec3::new(d.x,0.0,d.z);
+                    if horizontal.length()>0.35{let dir=horizontal.normalize();e.velocity.x=dir.x*speed;e.velocity.z=dir.z*speed;e.yaw=dir.x.atan2(dir.z);}
+                    else{e.velocity.x=0.0;e.velocity.z=0.0;}
+                } else {e.velocity.x=0.0;e.velocity.z=0.0;e.target=None;}
             }
             else {e.velocity.x*=0.8;e.velocity.z*=0.8;}
             // Axis-separated voxel collision. Position is the centre of the feet.
