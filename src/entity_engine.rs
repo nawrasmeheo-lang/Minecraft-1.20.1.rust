@@ -4,7 +4,7 @@
 //! is used when supplied by a resource pack; no pretend vanilla geometry is generated.
 use glam::Vec3;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EntityKind { Zombie, Skeleton, Creeper, Spider, Cow, Pig, Sheep, Chicken }
@@ -131,29 +131,63 @@ pub struct Entity {
     pub id:u64, pub kind:EntityKind, pub position:Vec3, pub velocity:Vec3, pub yaw:f32,
     pub health:f32, pub max_health:f32, pub state:AiState, pub target:Option<Vec3>,
     pub age:f32, pub attack_cooldown:f32, pub fall_distance:f32, pub animation_time:f32,
+    pub path:Vec<Vec3>, pub path_repath:f32, pub fuse:f32,
 }
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EntityEvents { pub spawned:u32, pub killed:u32, pub player_damage:f32 }
-pub struct EntityEngine { pub definitions:HashMap<EntityKind,EntityDefinition>, pub entities:Vec<Entity>, next_id:u64, spawn_clock:f32, pub max_entities:usize }
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityDrop { pub entity_id:u64, pub position:Vec3, pub item:&'static str, pub count:u8 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityExplosion { pub position:Vec3, pub radius:f32 }
+#[derive(Clone, Debug, Default)]
+pub struct EntityEvents { pub spawned:u32, pub killed:u32, pub player_damage:f32, pub drops:Vec<EntityDrop>, pub explosions:Vec<EntityExplosion> }
+
+fn drop_for(e:&Entity)->Option<EntityDrop>{
+    let roll=((e.id.wrapping_mul(1103515245).wrapping_add(12345)>>16)%3) as u8;
+    let item=match e.kind{EntityKind::Zombie=>"rotten_flesh",EntityKind::Skeleton=>"bone",EntityKind::Creeper=>"gunpowder",EntityKind::Spider=>"string",EntityKind::Cow=>"beef",EntityKind::Pig=>"porkchop",EntityKind::Sheep=>"mutton",EntityKind::Chicken=>"chicken"};
+    Some(EntityDrop{entity_id:e.id,position:e.position,item,count:1+roll})
+}
+fn path_stand_y(world:&crate::world::World,x:i32,z:i32,near:i32)->Option<i32>{
+    for dy in [0,1,-1,2,-2]{let y=near+dy;if y<=1||y>=crate::world::WORLD_H-2{continue;}
+        let solid=|yy|{let b=world.block_at(x,yy,z);b!=0&&b!=crate::world::Block::Water as u8};
+        if solid(y-1)&&!solid(y)&&!solid(y+1){return Some(y);}
+    }None
+}
+/// Bounded A* navigation on walkable voxel columns; capped to 512 expansions per mob.
+fn find_path(world:&crate::world::World,start:Vec3,goal:Vec3,radius:i32)->Vec<Vec3>{
+    use std::cmp::Reverse;use std::collections::BinaryHeap;
+    let sx=start.x.floor() as i32;let sz=start.z.floor() as i32;let sy=start.y.floor() as i32;
+    let gx=goal.x.floor() as i32;let gz=goal.z.floor() as i32;
+    let Some(gy)=path_stand_y(world,gx,gz,goal.y.floor() as i32) else{return Vec::new();};
+    let start=(sx,sy,sz);let finish=(gx,gy,gz);if start==finish{return Vec::new();}
+    let mut open=BinaryHeap::new();let mut cost=HashMap::new();let mut parent=HashMap::new();
+    open.push(Reverse((0i32,0i32,start)));cost.insert(start,0i32);let mut visited=0;
+    while let Some(Reverse((_,g,node)))=open.pop(){if node==finish{let mut out=Vec::new();let mut at=node;while at!=start{out.push(Vec3::new(at.0 as f32+0.5,at.1 as f32,at.2 as f32+0.5));let Some(p)=parent.get(&at).copied()else{break;};at=p;}out.reverse();return out;}
+        if cost.get(&node).copied()!=Some(g){continue;}visited+=1;if visited>512{break;}
+        for (dx,dz) in [(1,0),(-1,0),(0,1),(0,-1)]{let x=node.0+dx;let z=node.2+dz;if (x-sx).abs()>radius||(z-sz).abs()>radius{continue;}
+            let Some(y)=path_stand_y(world,x,z,node.1)else{continue;};let next=(x,y,z);let ng=g+if y==node.1{10}else{14};
+            if ng<cost.get(&next).copied().unwrap_or(i32::MAX){cost.insert(next,ng);parent.insert(next,node);let h=((gx-x).abs()+(gz-z).abs())*10+(gy-y).abs()*4;open.push(Reverse((ng+h,ng,next)));}}
+    }Vec::new()
+}
+
+pub struct EntityEngine { pub definitions:HashMap<EntityKind,EntityDefinition>, pub entities:Vec<Entity>, next_id:u64, spawn_clock:f32, pub max_entities:usize, pending_drops:Vec<EntityDrop> }
 impl EntityEngine {
     pub fn load(resources:&crate::resources::ResourceManager)->Self {Self::load_with_adapter(resources,Some(&JsonMimodelAdapter))}
     pub fn load_with_adapter(resources:&crate::resources::ResourceManager,adapter:Option<&dyn MimodelAdapter>)->Self {
         let definitions=EntityKind::ALL.into_iter().map(|k|(k,EntityDefinition::load(k,resources,adapter))).collect();
-        Self{definitions,entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:48}
+        Self{definitions,entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:48,pending_drops:Vec::new()}
     }
     pub fn spawn(&mut self,kind:EntityKind,position:Vec3)->u64 {
         let (health,_,_)=kind.stats();let id=self.next_id;self.next_id+=1;
-        self.entities.push(Entity{id,kind,position,velocity:Vec3::ZERO,yaw:0.0,health,max_health:health,state:AiState::Idle,target:None,age:0.0,attack_cooldown:0.0,fall_distance:0.0,animation_time:0.0});id
+        self.entities.push(Entity{id,kind,position,velocity:Vec3::ZERO,yaw:0.0,health,max_health:health,state:AiState::Idle,target:None,age:0.0,attack_cooldown:0.0,fall_distance:0.0,animation_time:0.0,path:Vec::new(),path_repath:0.0,fuse:0.0});id
     }
     pub fn hit_test(&self, origin:Vec3, direction:Vec3, reach:f32)->Option<u64>{
         self.entities.iter().filter_map(|e|{let center=e.position+Vec3::Y*0.9;let t=(center-origin).dot(direction);if t<0.0||t>reach{return None;}let d=(origin+direction*t).distance(center);if d<0.75{Some((e.id,t))}else{None}}).min_by(|a,b|a.1.total_cmp(&b.1)).map(|x|x.0)
     }
     pub fn damage(&mut self,id:u64,amount:f32)->bool {
         if !amount.is_finite() || amount<=0.0{return false;}
-        if let Some(e)=self.entities.iter_mut().find(|e|e.id==id && e.state!=AiState::Dead){e.health=(e.health-amount.max(0.0)).max(0.0);if e.health==0.0{e.state=AiState::Dead;return true;}}false
+        if let Some(e)=self.entities.iter_mut().find(|e|e.id==id && e.state!=AiState::Dead){e.health=(e.health-amount.max(0.0)).max(0.0);if e.health==0.0{e.state=AiState::Dead;let d=drop_for(e);if let Some(d)=d{self.pending_drops.push(d);}return true;}}false
     }
     pub fn tick(&mut self,world:&crate::world::World,player:Vec3,day_time:u64,dt:f32)->EntityEvents {
-        let dt=if dt.is_finite(){dt.clamp(0.0,0.05)}else{0.0};let mut events=EntityEvents::default();self.spawn_clock+=dt;
+        let dt=if dt.is_finite(){dt.clamp(0.0,0.05)}else{0.0};let mut events=EntityEvents::default();events.drops=std::mem::take(&mut self.pending_drops);self.spawn_clock+=dt;
         if self.spawn_clock>=2.0 && self.entities.len()<self.max_entities {
             self.spawn_clock=0.0;let night=day_time%24000>=13000 && day_time%24000<23000;
             let mut spawned=0;
@@ -178,9 +212,27 @@ impl EntityEngine {
             if e.kind.hostile() {if dist<16.0{e.target=Some(player);e.state=if dist<1.65{AiState::Attack}else{AiState::Chase};}else if e.state==AiState::Chase{e.target=None;e.state=AiState::Wander;}}
             else if dist<5.0 {e.state=AiState::Flee;e.target=Some(e.position-delta.normalize_or_zero()*8.0);}
             else if e.age>3.0 && (e.age as u32)%7==0 {e.state=AiState::Wander;e.target=Some(e.position+Vec3::new((e.id as f32).sin()*4.0,0.0,(e.id as f32).cos()*4.0));}
+            if e.kind==EntityKind::Creeper {
+                if dist<3.0 {e.fuse=(e.fuse+dt).min(1.5);e.state=AiState::Attack;}
+                else if dist>7.0 {e.fuse=(e.fuse-dt*2.0).max(0.0);if e.state==AiState::Attack{e.state=AiState::Chase;}}
+                if e.fuse>=1.5 {
+                    events.explosions.push(EntityExplosion{position:e.position,radius:3.0});
+                    if dist<3.0 {events.player_damage+=49.0*(1.0-dist/3.0).max(0.0);}
+                    e.state=AiState::Dead;e.health=0.0;events.killed+=1;
+                    if let Some(d)=drop_for(e){events.drops.push(d);}continue;
+                }
+            }
             if e.state==AiState::Attack && dist>=1.8 {e.state=AiState::Chase;}
-            if e.state==AiState::Attack {if e.attack_cooldown<=0.0 && dist<1.8{events.player_damage+=damage;e.attack_cooldown=if e.kind==EntityKind::Creeper{2.0}else{1.2};if e.kind==EntityKind::Creeper{e.health=0.0;e.state=AiState::Dead;events.killed+=1;}}continue;}
-            if let Some(target)=e.target {let d=target-e.position;let horizontal=Vec3::new(d.x,0.0,d.z);if horizontal.length()>0.8{let dir=horizontal.normalize();e.velocity.x=dir.x*speed;e.velocity.z=dir.z*speed;e.yaw=dir.x.atan2(dir.z);}else{e.target=None;}}
+            if e.state==AiState::Attack && e.kind!=EntityKind::Creeper {if e.attack_cooldown<=0.0 && dist<1.8{events.player_damage+=damage;e.attack_cooldown=1.2;}continue;}
+            if let Some(target)=e.target {
+                e.path_repath=(e.path_repath-dt).max(0.0);
+                if e.path_repath<=0.0 || e.path.is_empty(){e.path=find_path(world,e.position,target,12);e.path_repath=0.65;}
+                while e.path.first().is_some_and(|p|Vec3::new(p.x-e.position.x,0.0,p.z-e.position.z).length()<0.45){e.path.remove(0);}
+                let waypoint=e.path.first().copied().unwrap_or(target);
+                let d=waypoint-e.position;let horizontal=Vec3::new(d.x,0.0,d.z);
+                if horizontal.length()>0.35{let dir=horizontal.normalize();e.velocity.x=dir.x*speed;e.velocity.z=dir.z*speed;e.yaw=dir.x.atan2(dir.z);}
+                else{e.velocity.x=0.0;e.velocity.z=0.0;if e.path.is_empty(){e.target=None;}}
+            }
             else {e.velocity.x*=0.8;e.velocity.z*=0.8;}
             // Axis-separated voxel collision. Position is the centre of the feet.
             let solid=|p:Vec3| {let x=p.x.floor() as i32;let y=p.y.floor() as i32;let z=p.z.floor() as i32;let b=world.block_at(x,y,z);b!=0 && b!=crate::world::Block::Water as u8};
@@ -192,7 +244,7 @@ impl EntityEngine {
             next=e.position+Vec3::Z*e.velocity.z*dt;
             if clear(next){e.position=next;}else if grounded && clear(next+Vec3::Y){e.position=next+Vec3::Y;e.velocity.y=0.0;}else{e.velocity.z=0.0;}
             let dy=e.velocity.y*dt;let steps=((dy.abs()/0.1).ceil() as usize).max(1);let step=dy/steps as f32;
-            for _ in 0..steps {next=e.position+Vec3::Y*step;if clear(next){e.position=next;if step<0.0{e.fall_distance-=step;}}else{if step<0.0 && e.fall_distance>3.0{e.health-=(e.fall_distance-3.0).floor();if e.health<=0.0{e.state=AiState::Dead;events.killed+=1;}}e.fall_distance=0.0;e.velocity.y=0.0;break;}}
+            for _ in 0..steps {next=e.position+Vec3::Y*step;if clear(next){e.position=next;if step<0.0{e.fall_distance-=step;}}else{if step<0.0 && e.fall_distance>3.0{e.health-=(e.fall_distance-3.0).floor();if e.health<=0.0{e.state=AiState::Dead;events.killed+=1;if let Some(d)=drop_for(e){events.drops.push(d);}}}e.fall_distance=0.0;e.velocity.y=0.0;break;}}
             if e.kind.hostile() && e.position.distance(player)<1.8 && e.attack_cooldown<=0.0{e.state=AiState::Attack;}
         }
         self.entities.retain(|e|e.state!=AiState::Dead);
@@ -219,7 +271,7 @@ mod tests {
     }
     #[test]
     fn damage_transitions_entity_to_dead() {
-        let mut engine=EntityEngine{definitions:HashMap::new(),entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:8};
+        let mut engine=EntityEngine{definitions:HashMap::new(),entities:Vec::new(),next_id:1,spawn_clock:0.0,max_entities:8,pending_drops:Vec::new()};
         let id=engine.spawn(EntityKind::Chicken,Vec3::ZERO);
         assert!(!engine.damage(id,2.0));
         assert!(engine.damage(id,2.0));
