@@ -297,6 +297,48 @@ impl ResourceManager {
         Ok(bytes)
     }
 
+    /// Lists logical resource paths beneath a prefix across enabled packs and vanilla assets.
+    /// Results are sorted and deduplicated; resource priority still applies when read() is called.
+    pub fn list_resources(&self, prefix: &str) -> Result<Vec<String>, String> {
+        let prefix = safe_logical(prefix)?;
+        let prefix = if prefix.ends_with('/') { prefix } else { format!("{prefix}/") };
+        let mut found = std::collections::BTreeSet::new();
+        for pack in &self.packs {
+            match pack {
+                PackSource::Directory(root) => {
+                    let base = root.join(&prefix);
+                    if !base.is_dir() { continue; }
+                    let mut pending = vec![base];
+                    while let Some(dir) = pending.pop() {
+                        let entries = fs::read_dir(&dir).map_err(|e| format!("Cannot list {}: {e}", dir.display()))?;
+                        for entry in entries {
+                            let path = entry.map_err(|e| e.to_string())?.path();
+                            if path.is_dir() { pending.push(path); }
+                            else if path.is_file() {
+                                if let Ok(relative) = path.strip_prefix(root) {
+                                    found.insert(relative.to_string_lossy().replace('\\\\', "/"));
+                                }
+                            }
+                        }
+                    }
+                }
+                PackSource::Zip(path) => {
+                    let file = fs::File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+                    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid ZIP {}: {e}", path.display()))?;
+                    for i in 0..archive.len() {
+                        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                        let name = entry.name();
+                        if name.starts_with(&prefix) && !name.ends_with('/') {
+                            found.insert(name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        found.extend(self.vanilla.keys().filter(|p| p.starts_with(&prefix)).cloned());
+        Ok(found.into_iter().collect())
+    }
+
     pub fn read_json(&self, logical: &str) -> Result<serde_json::Value, String> {
         serde_json::from_slice(&self.read(logical)?).map_err(|e| format!("Invalid JSON resource {logical}: {e}"))
     }
