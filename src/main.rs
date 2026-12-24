@@ -388,7 +388,24 @@ fn main()->Result<()> {
                 },
                 WindowEvent::RedrawRequested=>{
                     let now=Instant::now();let dt=(now-last).as_secs_f32().min(0.05);last=now;
-                    world_time=(world_time+f64::from(dt.max(0.0))*20.0)%24000.0;let entity_events=entities.tick(&world,feet+Vec3::Y*1.0,world_time as u64,dt);if entity_events.player_damage>0.0{player.health=(player.health-entity_events.player_damage).max(0.0);eprintln!("[entities] player took {:.1} damage; health {:.1}/20",entity_events.player_damage,player.health);}if entity_events.spawned>0{eprintln!("[entities] spawned {} mobs",entity_events.spawned);}let wish=camera.wish();let previous_feet=feet;let sprinting=camera.keys[4]&&!camera.keys[5]&&player.food>6;player.step_controller(&world,&mut feet,ControllerInput{forward:wish.z,strafe:wish.x,jump:camera.keys[6],sprint:sprinting,sneak:camera.keys[5]},controller_settings,dt);let horizontal_distance=Vec3::new(feet.x-previous_feet.x,0.0,feet.z-previous_feet.z).length();player.tick_survival(dt,horizontal_distance,sprinting);if player.last_fall_damage>0.0{eprintln!("[player] fall damage: {:.0}; health: {:.0}/20",player.last_fall_damage,player.health);}camera.position=feet+Vec3::Y*1.62;
+                    world_time=(world_time+f64::from(dt.max(0.0))*20.0)%24000.0;let entity_events=entities.tick(&world,feet+Vec3::Y*1.0,world_time as u64,dt);
+                    let mut explosion_changed=false;
+                    for blast in &entity_events.explosions {
+                        let r=blast.radius.ceil() as i32;let center=blast.position;
+                        for y in (center.y.floor() as i32-r).max(1)..=(center.y.floor() as i32+r) {
+                            for z in center.z.floor() as i32-r..=center.z.floor() as i32+r {
+                                for x in center.x.floor() as i32-r..=center.x.floor() as i32+r {
+                                    let p=Vec3::new(x as f32+0.5,y as f32+0.5,z as f32+0.5);
+                                    if p.distance(center)<=blast.radius && world.block_at(x,y,z)!=Block::Air as u8 && world.block_at(x,y,z)!=Block::Bedrock as u8 {
+                                        explosion_changed|=world.set_block(x,y,z,Block::Air as u8);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if explosion_changed {unsafe{let _=renderer.sync_world(&world);}}
+                    for drop in &entity_events.drops {eprintln!("[entities] drop {}x {} from entity {}",drop.count,drop.item,drop.entity_id);}
+                    if entity_events.player_damage>0.0{player.health=(player.health-entity_events.player_damage).max(0.0);eprintln!("[entities] player took {:.1} damage; health {:.1}/20",entity_events.player_damage,player.health);}if entity_events.spawned>0{eprintln!("[entities] spawned {} mobs",entity_events.spawned);}let wish=camera.wish();let previous_feet=feet;let sprinting=camera.keys[4]&&!camera.keys[5]&&player.food>6;player.step_controller(&world,&mut feet,ControllerInput{forward:wish.z,strafe:wish.x,jump:camera.keys[6],sprint:sprinting,sneak:camera.keys[5]},controller_settings,dt);let horizontal_distance=Vec3::new(feet.x-previous_feet.x,0.0,feet.z-previous_feet.z).length();player.tick_survival(dt,horizontal_distance,sprinting);if player.last_fall_damage>0.0{eprintln!("[player] fall damage: {:.0}; health: {:.0}/20",player.last_fall_damage,player.health);}camera.position=feet+Vec3::Y*1.62;
                     if world.update(camera.position.x,camera.position.z){unsafe{let _=renderer.sync_world(&world);}}
                     let hit=raycast(&world,camera.position,camera.forward(),5.0).map(|h|h.block);
                     let vp=camera.view_projection(renderer.width as f32,renderer.height as f32);
