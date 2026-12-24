@@ -207,6 +207,9 @@ impl Renderer {
     }
     unsafe fn draw_entities(&mut self, engine:&entity_engine::EntityEngine, camera:Vec3) {
         let stride=[std::mem::size_of::<Vertex>() as u32]; let offset=[0u32];
+        // Batch all visible entities of a kind into one transient vertex buffer.
+        // This cuts D3D11 buffer creation/draw submissions from O(entity count) to O(mob kinds).
+        let mut batches:HashMap<entity_engine::EntityKind,Vec<Vertex>>=HashMap::new();
         for e in &engine.entities {
             if e.position.distance_squared(camera)>64.0*64.0 {continue;}
             let Some(def)=engine.definitions.get(&e.kind) else {continue;};
@@ -216,27 +219,20 @@ impl Renderer {
                         let img=img.to_rgba8();
                         let td=D3D11_TEXTURE2D_DESC{Width:img.width(),Height:img.height(),MipLevels:1,ArraySize:1,Format:DXGI_FORMAT_R8G8B8A8_UNORM,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_SHADER_RESOURCE.0 as u32,CPUAccessFlags:0,MiscFlags:0};
                         let data=D3D11_SUBRESOURCE_DATA{pSysMem:img.as_raw().as_ptr() as *const c_void,SysMemPitch:img.width()*4,SysMemSlicePitch:0};
-                        let mut tex=None; let mut view=None;
-                        if self.device.CreateTexture2D(&td,Some(&data),Some(&mut tex)).is_ok() {
-                            if let Some(tex)=tex {if self.device.CreateShaderResourceView(&tex,None,Some(&mut view)).is_ok(){if let Some(view)=view{self.entity_textures.insert(e.kind,view);}}}
-                        }
+                        let mut tex=None;let mut view=None;
+                        if self.device.CreateTexture2D(&td,Some(&data),Some(&mut tex)).is_ok(){if let Some(tex)=tex{if self.device.CreateShaderResourceView(&tex,None,Some(&mut view)).is_ok(){if let Some(view)=view{self.entity_textures.insert(e.kind,view);}}}}
                     }
                 }
             }
-            let Some(tex)=self.entity_textures.get(&e.kind) else {continue;};
-            let mut vertices=Vec::<Vertex>::new();
+            if !self.entity_textures.contains_key(&e.kind) {continue;}
+            let vertices=batches.entry(e.kind).or_default();
             for cube in &def.model.render_cubes {
-                let mut bone_matrix=Mat4::IDENTITY;
-                let mut chain=Vec::new(); let mut current=Some(cube.bone);
+                let mut bone_matrix=Mat4::IDENTITY;let mut chain=Vec::new();let mut current=Some(cube.bone);
                 for _ in 0..def.model.bones.len(){let Some(i)=current else{break;};let Some(b)=def.model.bones.get(i) else{break;};chain.push(b);current=b.parent;}
                 for b in chain.into_iter().rev(){
                     let mut rot=b.rotation;
                     if let Some(r)=def.model.sample_bone_rotation("walk",&b.name,e.animation_time%1.0){rot=r;}
-                    else if e.velocity.x*e.velocity.x+e.velocity.z*e.velocity.z>0.01 {
-                        let phase=e.animation_time*7.0;
-                        let swing=phase.sin()*28.0;
-                        if b.name.contains("left") {rot.x+=swing;} else if b.name.contains("right"){rot.x-=swing;}
-                    }
+                    else if e.velocity.x*e.velocity.x+e.velocity.z*e.velocity.z>0.01 {let swing=(e.animation_time*7.0).sin()*28.0;if b.name.contains("left"){rot.x+=swing;}else if b.name.contains("right"){rot.x-=swing;}}
                     bone_matrix=bone_matrix*Mat4::from_translation(b.pivot)*Mat4::from_rotation_x(rot.x.to_radians())*Mat4::from_rotation_y(rot.y.to_radians())*Mat4::from_rotation_z(rot.z.to_radians())*Mat4::from_translation(-b.pivot);
                 }
                 let transform=Mat4::from_translation(e.position)*Mat4::from_rotation_y(e.yaw)*bone_matrix;
@@ -246,7 +242,10 @@ impl Renderer {
                 let faces=[([4,5,6,7],[u+d,v+d,w,h],1.0),([1,0,3,2],[u+d+w+d,v+d,w,h],0.8),([0,4,7,3],[u,v+d,d,h],0.85),([5,1,2,6],[u+d+w,v+d,d,h],0.85),([3,7,6,2],[u+d,v,w,d],1.0),([0,1,5,4],[u+d+w,v,w,d],0.65)];
                 for (ids,rect,shade) in faces {let [x,y,ww,hh]=rect;let uv=[[x/tw,(y+hh)/th],[(x+ww)/tw,(y+hh)/th],[(x+ww)/tw,y/th],[x/tw,y/th]];for i in [0,1,2,0,2,3]{let q=transform.transform_point3(p[ids[i]]);vertices.push(Vertex{position:q.to_array(),color:[shade;3],uv:uv[i]});}}
             }
+        }
+        for (kind,vertices) in batches {
             if vertices.is_empty(){continue;}
+            let Some(tex)=self.entity_textures.get(&kind) else{continue;};
             let bd=D3D11_BUFFER_DESC{ByteWidth:std::mem::size_of_val(vertices.as_slice()) as u32,Usage:D3D11_USAGE_DEFAULT,BindFlags:D3D11_BIND_VERTEX_BUFFER.0 as u32,CPUAccessFlags:0,MiscFlags:0,StructureByteStride:0};
             let data=D3D11_SUBRESOURCE_DATA{pSysMem:vertices.as_ptr() as *const c_void,SysMemPitch:0,SysMemSlicePitch:0};let mut buffer=None;
             if self.device.CreateBuffer(&bd,Some(&data),Some(&mut buffer)).is_ok(){if let Some(buffer)=buffer{let buffers=[Some(buffer)];self.context.IASetVertexBuffers(0,1,Some(buffers.as_ptr()),Some(stride.as_ptr()),Some(offset.as_ptr()));self.context.PSSetShaderResources(0,Some(&[Some(tex.clone())]));self.context.Draw(vertices.len() as u32,0);}}
