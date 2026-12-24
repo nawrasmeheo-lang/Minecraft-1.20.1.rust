@@ -88,6 +88,27 @@ fn parse_json_model(id:&str, value:&Value)->EntityModel {
     model
 }
 #[derive(Clone, Debug)]
+/// A vanilla entity texture discovered directly from the selected Minecraft client JAR/resource stack.
+/// This is an asset catalogue, not proof that Java's baked model geometry has been extracted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VanillaEntityTexture {
+    pub id: String,
+    pub path: String,
+}
+
+/// Enumerates every PNG below Minecraft's vanilla entity texture directory, including nested variants.
+pub fn discover_vanilla_entity_textures(resources: &crate::resources::ResourceManager) -> Vec<VanillaEntityTexture> {
+    resources.list_resources("assets/minecraft/textures/entity").unwrap_or_default()
+        .into_iter()
+        .filter(|path| path.to_ascii_lowercase().ends_with(".png"))
+        .map(|path| {
+            let relative = path.strip_prefix("assets/minecraft/textures/entity/").unwrap_or(&path);
+            let id = relative.trim_end_matches(".png").replace('/', "_");
+            VanillaEntityTexture { id, path }
+        })
+        .collect()
+}
+
 pub struct EntityDefinition { pub kind:EntityKind, pub model:EntityModel, pub texture_bytes:Option<Vec<u8>>, pub model_loaded:bool }
 impl EntityDefinition {
     fn load(kind:EntityKind, resources:&crate::resources::ResourceManager, adapter:Option<&dyn MimodelAdapter>)->Self {
