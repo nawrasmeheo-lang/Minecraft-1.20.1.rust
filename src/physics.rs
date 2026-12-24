@@ -47,7 +47,7 @@ impl PlayerPhysics {
     /// Applies survival-mode food, saturation, exhaustion and natural regeneration.
     /// Horizontal distance is measured in blocks; invalid frame data is ignored.
     pub fn tick_survival(&mut self,dt:f32,horizontal_distance:f32,sprinting:bool){
-        let dt=if dt.is_finite(){dt.clamp(0.0,0.25)}else{0.0};
+        let dt=if dt.is_finite(){dt.clamp(0.0,60.0)}else{0.0};
         let distance=if horizontal_distance.is_finite(){horizontal_distance.max(0.0)}else{0.0};
         self.exhaustion+=distance*if sprinting{0.1}else{0.01};
         while self.exhaustion>=4.0 { self.exhaustion-=4.0; if self.saturation>0.0 {self.saturation=(self.saturation-1.0).max(0.0);} else {self.food=self.food.saturating_sub(1);} }
