@@ -235,7 +235,7 @@ impl Renderer {
                     else if e.velocity.x*e.velocity.x+e.velocity.z*e.velocity.z>0.01 {let swing=(e.animation_time*7.0).sin()*28.0;if b.name.contains("left"){rot.x+=swing;}else if b.name.contains("right"){rot.x-=swing;}}
                     bone_matrix=bone_matrix*Mat4::from_translation(b.pivot)*Mat4::from_rotation_x(rot.x.to_radians())*Mat4::from_rotation_y(rot.y.to_radians())*Mat4::from_rotation_z(rot.z.to_radians())*Mat4::from_translation(-b.pivot);
                 }
-                let transform=Mat4::from_translation(e.position)*Mat4::from_rotation_y(e.yaw)*bone_matrix;
+                let swell=if e.kind==entity_engine::EntityKind::Creeper {1.0+(e.fuse/1.5).clamp(0.0,1.0)*0.35}else{1.0};let transform=Mat4::from_translation(e.position)*Mat4::from_rotation_y(e.yaw)*Mat4::from_scale(Vec3::new(swell,1.0/swell.sqrt(),swell))*bone_matrix;
                 let a=cube.origin;let b=a+cube.size;
                 let p=[Vec3::new(a.x,a.y,a.z),Vec3::new(b.x,a.y,a.z),Vec3::new(b.x,b.y,a.z),Vec3::new(a.x,b.y,a.z),Vec3::new(a.x,a.y,b.z),Vec3::new(b.x,a.y,b.z),Vec3::new(b.x,b.y,b.z),Vec3::new(a.x,b.y,b.z)];
                 let w=cube.size.x*16.0;let h=cube.size.y*16.0;let d=cube.size.z*16.0;let u=cube.uv[0];let v=cube.uv[1];let tw=cube.texture_size[0].max(1.0);let th=cube.texture_size[1].max(1.0);
